@@ -641,6 +641,12 @@ struct AppSettings: Codable, Equatable {
     var autoReconnect = true
     /// Lets AI assistants on this Mac control ChatDock through chatdock-mcp (local socket only).
     var allowControl = false
+    /// What AI assistants may do once control is on. Sending is always confirmed by the user.
+    var controlReadMessages = true
+    var controlSendMessages = true
+    var controlManageApp = true
+    /// Accounts AI assistants can neither see nor use.
+    var controlHiddenAccounts: Set<UUID> = []
 
     init() {}
 
@@ -718,12 +724,16 @@ struct AppSettings: Codable, Equatable {
         disabledShortcuts = try c.decodeIfPresent(Set<String>.self, forKey: .disabledShortcuts) ?? []
         autoReconnect = try c.decodeIfPresent(Bool.self, forKey: .autoReconnect) ?? true
         allowControl = try c.decodeIfPresent(Bool.self, forKey: .allowControl) ?? false
+        controlReadMessages = try c.decodeIfPresent(Bool.self, forKey: .controlReadMessages) ?? true
+        controlSendMessages = try c.decodeIfPresent(Bool.self, forKey: .controlSendMessages) ?? true
+        controlManageApp = try c.decodeIfPresent(Bool.self, forKey: .controlManageApp) ?? true
+        controlHiddenAccounts = try c.decodeIfPresent(Set<UUID>.self, forKey: .controlHiddenAccounts) ?? []
     }
 
     /// Settings taken from a backup, except those that belong to this Mac: app lock, shortcuts,
     /// downloads, privacy, how the inbox keeps notifications, the browser, the cache limit, the
-    /// current Do Not Disturb and focus schedules (they name this Mac's accounts), and whether AI
-    /// assistants may control it.
+    /// current Do Not Disturb and focus schedules (they name this Mac's accounts), and what AI
+    /// assistants may do with it.
     func importing(_ other: AppSettings) -> AppSettings {
         var result = other
         result.lockEnabled = lockEnabled
@@ -746,6 +756,10 @@ struct AppSettings: Codable, Equatable {
         result.doNotDisturbUntil = doNotDisturbUntil
         result.focusSchedules = focusSchedules
         result.allowControl = allowControl
+        result.controlReadMessages = controlReadMessages
+        result.controlSendMessages = controlSendMessages
+        result.controlManageApp = controlManageApp
+        result.controlHiddenAccounts = controlHiddenAccounts
         return result
     }
 

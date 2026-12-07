@@ -136,6 +136,63 @@ final class RemoteControlMatchTests: XCTestCase {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(local))
         XCTAssertTrue(decoded.allowControl)
     }
+
+    func testPermissionsDefaultOnAndStayLocal() throws {
+        let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"allowControl":true}"#.utf8))
+        XCTAssertTrue(old.controlReadMessages)
+        XCTAssertTrue(old.controlSendMessages)
+        XCTAssertTrue(old.controlManageApp)
+        XCTAssertTrue(old.controlHiddenAccounts.isEmpty)
+
+        var local = AppSettings()
+        local.controlSendMessages = false
+        local.controlHiddenAccounts = [UUID()]
+        let imported = local.importing(AppSettings())
+        XCTAssertFalse(imported.controlSendMessages)
+        XCTAssertEqual(imported.controlHiddenAccounts, local.controlHiddenAccounts)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(local)), local)
+    }
+
+    func testEachPermissionGuardsItsMethods() {
+        var settings = AppSettings()
+        for method in ["status", "accounts.list", "messages.read", "messages.send", "account.sleep", "doNotDisturb.set"] {
+            XCTAssertNil(RemoteControl.permissionError(method, settings), method)
+        }
+        settings.controlReadMessages = false
+        XCTAssertEqual(RemoteControl.permissionError("messages.read", settings)?.code, "forbidden")
+        XCTAssertEqual(RemoteControl.permissionError("conversations.list", settings)?.code, "forbidden")
+        XCTAssertEqual(RemoteControl.permissionError("notifications.search", settings)?.code, "forbidden")
+        XCTAssertNil(RemoteControl.permissionError("messages.send", settings))
+        XCTAssertNil(RemoteControl.permissionError("status", settings))
+
+        settings = AppSettings()
+        settings.controlSendMessages = false
+        XCTAssertEqual(RemoteControl.permissionError("messages.send", settings)?.code, "forbidden")
+        XCTAssertNil(RemoteControl.permissionError("messages.read", settings))
+
+        settings = AppSettings()
+        settings.controlManageApp = false
+        for method in ["account.open", "account.wake", "account.sleep", "account.reload", "doNotDisturb.set", "notifications.markRead"] {
+            XCTAssertEqual(RemoteControl.permissionError(method, settings)?.code, "forbidden", method)
+        }
+        XCTAssertNil(RemoteControl.permissionError("accounts.list", settings))
+    }
+
+    func testHiddenAccountsCannotBeMatched() {
+        let shop = Account(serviceID: "zalo", name: "Zalo Shop")
+        let telegram = Account(serviceID: "telegram", name: "Telegram")
+        let visible = RemoteControl.visible([shop, telegram], hidden: [shop.id])
+        XCTAssertEqual(visible.map(\.id), [telegram.id])
+        XCTAssertNil(RemoteControl.match("zalo shop", in: visible))
+        XCTAssertNil(RemoteControl.match(shop.id.uuidString, in: visible))
+    }
+
+    func testActivityOutcomeNeverCarriesContent() {
+        XCTAssertEqual(RemoteControl.outcome("messages.send", ["sent": true, "conversation": ["name": "Lan"]]), "Đã gửi")
+        XCTAssertEqual(RemoteControl.outcome("messages.send", ["sent": false]), "Bạn đã huỷ hoặc không xác nhận")
+        XCTAssertEqual(RemoteControl.outcome("messages.read", ["messages": [["text": "bí mật"], ["text": "x"]]]), "2 tin")
+        XCTAssertEqual(RemoteControl.outcome("notifications.search", [["body": "bí mật"]]), "1 thông báo")
+    }
 }
 
 /// Runs the page adapters against small pages shaped like each service's real markup.

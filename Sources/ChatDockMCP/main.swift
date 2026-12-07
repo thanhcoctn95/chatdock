@@ -141,7 +141,7 @@ let supportDirectory: URL = {
 }()
 
 let appBundleID = "vn.chatdock.ChatDock"
-let notReachable = "Không kết nối được ChatDock. Mở ChatDock và bật Cài đặt → Điều khiển bằng AI → “Cho phép trình AI điều khiển ChatDock”."
+let notReachable = "Không kết nối được ChatDock. Mở ChatDock và bật Cài đặt › Trình AI (MCP) › “Cho phép trình AI điều khiển ChatDock”."
 
 func connectSocket(_ path: String) -> Int32? {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -315,6 +315,41 @@ func handle(_ message: [String: Any]) {
 // MARK: Main loop
 
 signal(SIGPIPE, SIG_IGN)
+
+let options = Set(CommandLine.arguments.dropFirst())
+if options.contains("--help") || options.contains("-h") {
+    print("""
+    chatdock-mcp \(serverVersion): máy chủ MCP (stdio) để trình AI điều khiển ChatDock.
+    Thêm vào trình AI với lệnh: \(CommandLine.arguments[0])
+      --check     kiểm tra kết nối tới ChatDock rồi thoát
+      --version   in phiên bản
+    """)
+    exit(0)
+}
+if options.contains("--version") {
+    print(serverVersion)
+    exit(0)
+}
+if options.contains("--check") {
+    do {
+        let status = try control("status", [:], timeout: 20) as? [String: Any] ?? [:]
+        var line = "Đã kết nối ChatDock \(status["version"] ?? "?") (build \(status["build"] ?? "?")): \(status["accounts"] ?? 0) tài khoản, \(status["awakeAccounts"] ?? 0) đang thức."
+        if let permissions = status["permissions"] as? [String: Bool] {
+            let allowed = [("đọc tin", permissions["readMessages"]), ("gửi tin", permissions["sendMessages"]), ("điều khiển app", permissions["manageApp"])]
+                .filter { $0.1 == true }.map(\.0)
+            line += " Quyền: \(allowed.isEmpty ? "chỉ xem trạng thái" : allowed.joined(separator: ", "))."
+        }
+        print(line)
+        exit(0)
+    } catch ControlFailure.unavailable(let message) {
+        print(message)
+    } catch ControlFailure.app(_, let message) {
+        print(message)
+    } catch {
+        print(error.localizedDescription)
+    }
+    exit(1)
+}
 let work = DispatchQueue(label: "chatdock-mcp.requests", attributes: .concurrent)
 let group = DispatchGroup()
 while let line = readLine(strippingNewline: true) {

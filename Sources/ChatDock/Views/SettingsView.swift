@@ -16,7 +16,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: "Phím tắt"
         case .privacy: "Quyền riêng tư"
         case .lock: "Khoá app"
-        case .ai: "Điều khiển bằng AI"
+        case .ai: "Trình AI (MCP)"
         case .license: "Giấy phép"
         case .about: "Giới thiệu"
         }
@@ -43,16 +43,13 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: Binding(get: { model.settingsSection }, set: { if let value = $0 { model.settingsSection = value } })) {
-                ForEach(SettingsSection.allCases) { section in
-                    Label(section.title, systemImage: section.symbol).tag(section)
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 210, ideal: 210, max: 210)
-            .toolbar(removing: .sidebarToggle)
-        } detail: {
+        // A fixed sidebar instead of NavigationSplitView: its NSSplitView restored a narrow column
+        // after resizing and the sidebar rows collapsed to bare icons.
+        HStack(spacing: 0) {
+            SettingsSidebar(selection: $model.settingsSection)
+                .frame(width: 210)
+            Divider()
+                .ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(model.settingsSection.title)
@@ -82,6 +79,7 @@ struct SettingsView: View {
                 .padding(.bottom, 24)
             }
             .id(model.settingsSection)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 720, minHeight: 480)
         .sheet(item: Binding(
@@ -103,6 +101,61 @@ struct SettingsView: View {
         } message: { account in
             Text("“\(account.name)” cùng dữ liệu đăng nhập và lịch sử thông báo của tài khoản này sẽ bị xoá khỏi máy.")
         }
+    }
+}
+
+private struct SettingsSidebar: View {
+    @Binding var selection: SettingsSection
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(SettingsSection.allCases) { section in
+                    SettingsSidebarRow(section: section, selected: section == selection) {
+                        selection = section
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .scrollIndicators(.never)
+        .frame(maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.6).ignoresSafeArea())
+        .background(.ultraThinMaterial)
+    }
+}
+
+private struct SettingsSidebarRow: View {
+    let section: SettingsSection
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: section.symbol)
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
+                Text(section.title)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 13))
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.primary.opacity(hovering ? 0.06 : 0)))
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -1003,12 +1056,275 @@ private struct LockSettings: View {
 
 private struct ControlSettings: View {
     @EnvironmentObject private var model: AppModel
+    @State private var client: MCPClient = .claudeDesktop
     @State private var copied: String?
+    @State private var checking = false
+    @State private var check: (ok: Bool, text: String)?
 
     private var command: String { model.controlHelperURL.path }
+    private var enabled: Bool { model.settings.allowControl }
 
-    private var configJSON: String {
-        """
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Cho phép trình AI điều khiển ChatDock", isOn: $model.settings.allowControl)
+                if enabled {
+                    LabeledContent("Trạng thái") {
+                        Label(model.controlActive ? "Đang chờ trình AI kết nối" : "Không khởi động được",
+                              systemImage: model.controlActive ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(model.controlActive ? .green : .orange)
+                    }
+                    HStack(alignment: .firstTextBaseline) {
+                        Button(checking ? "Đang kiểm tra…" : "Kiểm tra kết nối") { runCheck() }
+                            .disabled(checking)
+                        if let check {
+                            Label(check.text, systemImage: check.ok ? "checkmark.circle" : "xmark.octagon")
+                                .foregroundStyle(check.ok ? .green : .red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            } footer: {
+                Text("ChatDock có sẵn máy chủ MCP (Model Context Protocol) chuẩn, dùng được với mọi trình AI hỗ trợ MCP: Claude, ChatGPT, Cursor, VS Code, Codex, Droid… Chỉ ứng dụng chạy dưới tài khoản macOS của bạn mới kết nối được. Tắt công tắc là ngắt ngay mọi trình AI.")
+                    .settingsFooter()
+            }
+
+            Section {
+                Toggle("Đọc tin nhắn và thông báo", isOn: $model.settings.controlReadMessages)
+                Toggle("Gửi tin nhắn (luôn hỏi bạn trước khi gửi)", isOn: $model.settings.controlSendMessages)
+                Toggle("Điều khiển app: mở, đánh thức, cho ngủ, tải lại tài khoản, Không làm phiền", isOn: $model.settings.controlManageApp)
+            } header: {
+                Text("Trình AI được làm gì")
+            } footer: {
+                Text("Xem trạng thái và danh sách tài khoản luôn được phép. Mỗi tin trình AI muốn gửi đều hiện hộp xác nhận ghi rõ người nhận và nội dung; tin chỉ đi khi bạn bấm “Gửi”, không bấm trong 2 phút thì tự huỷ.")
+                    .settingsFooter()
+            }
+            .disabled(!enabled)
+
+            Section {
+                ForEach(model.accounts) { account in
+                    Toggle(isOn: accessBinding(account.id)) {
+                        HStack(spacing: 8) {
+                            AccountTile(account: account, size: 20)
+                            Text(account.name)
+                            Text(account.service.name).foregroundStyle(.secondary)
+                            if !Messaging.supports(account.service.id) {
+                                Text("chỉ thông báo").font(.caption).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Tài khoản trình AI được dùng")
+            } footer: {
+                Text("Tài khoản bị tắt sẽ ẩn hẳn với trình AI: không có trong danh sách, không đọc được tin hay thông báo. Đọc và gửi tin hỗ trợ Zalo, Telegram, Messenger, WhatsApp; các dịch vụ khác chỉ tìm được trong hộp thư thông báo.")
+                    .settingsFooter()
+            }
+            .disabled(!enabled)
+
+            Section {
+                Picker("Trình AI", selection: $client) {
+                    ForEach(MCPClient.allCases) { Text($0.title).tag($0) }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(client.steps).fixedSize(horizontal: false, vertical: true)
+                    CodeBlock(text: client.snippet(command))
+                    HStack {
+                        Button("Chép") { copy(client.snippet(command), as: client.rawValue) }
+                        if let folder = client.configFolder {
+                            Button("Mở thư mục cấu hình") { openFolder(folder) }
+                        }
+                        if copied == client.rawValue {
+                            Text("Đã chép").foregroundStyle(.secondary)
+                        }
+                    }
+                    if let note = client.note {
+                        Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 4)
+                LabeledContent("Lệnh chạy") {
+                    HStack {
+                        Text(command)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button("Chép") { copy(command, as: "command") }
+                    }
+                }
+            } header: {
+                Text("Kết nối trình AI")
+            } footer: {
+                Text("Không cần tham số hay biến môi trường. Nếu ChatDock chưa mở, trình AI gọi tới thì ChatDock tự mở dưới nền.")
+                    .settingsFooter()
+            }
+
+            Section {
+                ForEach(MCPToolDoc.all) { tool in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(tool.names).font(.system(.callout, design: .monospaced)).bold()
+                            Text(tool.permission).font(.caption).foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                        }
+                        Text(tool.summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("Công cụ trình AI dùng được")
+            } footer: {
+                Text("Hội thoại đặc biệt: “saved” là Tin nhắn đã lưu của Telegram, “cloud” là Cloud của tôi trên Zalo. Trình AI chỉ thấy hội thoại đang có trong danh sách gần đây và các tin trang đã tải; mở một hội thoại để đọc sẽ đánh dấu đã đọc bên dịch vụ, như khi bạn mở bằng tay.")
+                    .settingsFooter()
+            }
+
+            Section("Thử nói với trình AI") {
+                ForEach(MCPToolDoc.examples, id: \.self) { example in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "text.bubble").foregroundStyle(.secondary)
+                        Text(example).textSelection(.enabled)
+                    }
+                }
+            }
+
+            Section {
+                if model.controlActivity.isEmpty {
+                    Text("Chưa có yêu cầu nào từ lúc mở ChatDock.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.controlActivity.prefix(12)) { activity in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: activity.ok ? "checkmark.circle" : "xmark.circle")
+                                .foregroundStyle(activity.ok ? .green : .red)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text([activity.action, activity.account, activity.detail].compactMap { $0 }.joined(separator: " · "))
+                                Text(activity.outcome).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Text(activity.time, format: .dateTime.hour().minute().second())
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Hoạt động gần đây")
+                    Spacer()
+                    if !model.controlActivity.isEmpty {
+                        Button("Xoá") { model.clearControlActivity() }.buttonStyle(.link).font(.callout)
+                    }
+                }
+            } footer: {
+                Text("Chỉ giữ trong bộ nhớ đến khi thoát ChatDock, không lưu nội dung tin nhắn.")
+                    .settingsFooter()
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+
+    private func accessBinding(_ id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { !model.settings.controlHiddenAccounts.contains(id) },
+            set: { allowed in
+                if allowed { model.settings.controlHiddenAccounts.remove(id) } else { model.settings.controlHiddenAccounts.insert(id) }
+            }
+        )
+    }
+
+    private func copy(_ text: String, as kind: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = kind
+    }
+
+    private func openFolder(_ folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+
+    private func runCheck() {
+        checking = true
+        check = nil
+        let helper = model.controlHelperURL
+        Task.detached {
+            let result: (Bool, String)
+            let process = Process()
+            process.executableURL = helper
+            process.arguments = ["--check"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            do {
+                try process.run()
+                let output = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let text = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                result = (process.terminationStatus == 0, text.isEmpty ? "Không rõ kết quả." : text)
+            } catch {
+                result = (false, "Không chạy được chatdock-mcp: \(error.localizedDescription)")
+            }
+            await MainActor.run {
+                check = result
+                checking = false
+            }
+        }
+    }
+}
+
+private struct CodeBlock: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11.5, design: .monospaced))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.2)))
+    }
+}
+
+/// How to add chatdock-mcp to the common MCP clients.
+enum MCPClient: String, CaseIterable, Identifiable {
+    case claudeDesktop, claudeCode, chatgpt, cursor, vscode, codex, droid, other
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .claudeDesktop: "Claude (ứng dụng)"
+        case .claudeCode: "Claude Code"
+        case .chatgpt: "ChatGPT (ứng dụng)"
+        case .cursor: "Cursor"
+        case .vscode: "VS Code (Copilot)"
+        case .codex: "Codex"
+        case .droid: "Droid (Factory)"
+        case .other: "Trình AI khác"
+        }
+    }
+
+    var steps: String {
+        switch self {
+        case .claudeDesktop: "Trong Claude: Settings › Developer › Edit Config, mở tệp claude_desktop_config.json và dán phần dưới (nếu tệp đã có mcpServers thì chỉ thêm mục \"chatdock\"). Lưu, thoát hẳn Claude (⌘Q) rồi mở lại."
+        case .claudeCode: "Chạy lệnh này trong Terminal một lần, ChatDock sẽ có trong mọi dự án:"
+        case .chatgpt: "Ứng dụng ChatGPT bản mới trên máy Mac (gộp Chat và Codex): Settings › MCP servers › Add server, chọn STDIO và dán đường dẫn lệnh bên dưới. Cấu hình này dùng chung với Codex, nên cũng có thể chạy trong Terminal:"
+        case .cursor: "Trong Cursor: Cursor Settings › MCP › thêm máy chủ mới (tệp ~/.cursor/mcp.json) và dán:"
+        case .vscode: "Chạy lệnh này trong Terminal, rồi dùng Copilot Chat ở chế độ Agent:"
+        case .codex: "Chạy lệnh này trong Terminal (hoặc thêm vào ~/.codex/config.toml mục [mcp_servers.chatdock] với command là đường dẫn bên dưới):"
+        case .droid: "Chạy lệnh này trong Terminal, hoặc gõ /mcp trong Droid để thêm:"
+        case .other: "Thêm một máy chủ MCP kiểu stdio, lệnh chạy là đường dẫn bên dưới, không tham số. Phần lớn trình AI nhận cấu hình dạng:"
+        }
+    }
+
+    func snippet(_ command: String) -> String {
+        let shell = command.contains(" ") ? "'\(command)'" : command
+        let json = """
         {
           "mcpServers": {
             "chatdock": {
@@ -1017,57 +1333,65 @@ private struct ControlSettings: View {
           }
         }
         """
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle("Cho phép trình AI điều khiển ChatDock", isOn: $model.settings.allowControl)
-                if model.settings.allowControl {
-                    LabeledContent("Trạng thái") {
-                        Label(model.controlActive ? "Đang chờ kết nối" : "Không khởi động được",
-                              systemImage: model.controlActive ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(model.controlActive ? .green : .orange)
-                    }
-                }
-            } footer: {
-                Text("Trình AI hỗ trợ MCP (Claude, ChatGPT, Cursor, Codex, Droid…) xem được tài khoản, bật/tắt Không làm phiền, tìm thông báo, đọc và gửi tin trên Zalo, Telegram, Messenger, WhatsApp. Mỗi tin gửi đi đều phải được bạn bấm “Gửi” trong hộp xác nhận của ChatDock. Chỉ ứng dụng chạy dưới tài khoản macOS của bạn mới kết nối được; nhật ký chẩn đoán chỉ ghi tên lệnh, không ghi nội dung.")
-                    .settingsFooter()
-            }
-            if model.settings.allowControl {
-                Section {
-                    LabeledContent("Lệnh chạy") {
-                        Text(command)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    HStack {
-                        Button("Chép cấu hình JSON") { copy(configJSON, as: "json") }
-                        Button("Chép đường dẫn lệnh") { copy(command, as: "command") }
-                        if let copied {
-                            Text(copied == "json" ? "Đã chép cấu hình" : "Đã chép đường dẫn")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("Kết nối trình AI")
-                } footer: {
-                    Text("Dán cấu hình JSON vào mục MCP servers của trình AI (ví dụ claude_desktop_config.json hoặc ~/.cursor/mcp.json). Trình dùng dòng lệnh: “claude mcp add chatdock <lệnh>”, “codex mcp add chatdock -- <lệnh>”, “droid mcp add chatdock <lệnh>”. ChatDock tự mở dưới nền khi trình AI cần.")
-                        .settingsFooter()
-                }
-            }
+        switch self {
+        case .claudeDesktop, .cursor, .other: return json
+        case .claudeCode: return "claude mcp add --scope user chatdock -- \(shell)"
+        case .chatgpt, .codex: return "codex mcp add chatdock -- \(shell)"
+        case .vscode: return "code --add-mcp '{\"name\":\"chatdock\",\"command\":\"\(command)\"}'"
+        case .droid: return "droid mcp add chatdock \(shell)"
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
     }
 
-    private func copy(_ text: String, as kind: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        copied = kind
+    var configFolder: URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        switch self {
+        case .claudeDesktop: return home.appendingPathComponent("Library/Application Support/Claude")
+        case .cursor: return home.appendingPathComponent(".cursor")
+        default: return nil
+        }
     }
+
+    var note: String? {
+        switch self {
+        case .claudeDesktop, .cursor: "Sau khi thêm, máy chủ “chatdock” hiện trong danh sách công cụ của trình AI."
+        case .claudeCode, .codex, .droid: "Kiểm tra bằng lệnh “… mcp list”; máy chủ chatdock phải ở trạng thái kết nối."
+        case .chatgpt: "Bản ChatGPT cũ chỉ nhận máy chủ MCP qua mạng; khi đó hãy dùng Codex với lệnh trên."
+        default: nil
+        }
+    }
+}
+
+/// The MCP tools as described to the user.
+struct MCPToolDoc: Identifiable {
+    let names: String
+    let permission: String
+    let summary: String
+    var id: String { names }
+
+    static let all: [MCPToolDoc] = [
+        .init(names: "chatdock_status · list_accounts", permission: "luôn được phép",
+              summary: "Tổng quan (phiên bản, đang khoá, Không làm phiền, tổng tin chưa đọc) và danh sách tài khoản với số chưa đọc, đang thức hay ngủ."),
+        .init(names: "list_conversations", permission: "đọc",
+              summary: "Hội thoại gần đây của một tài khoản Zalo, Telegram, Messenger, WhatsApp: tên, tin cuối, số chưa đọc."),
+        .init(names: "read_messages", permission: "đọc",
+              summary: "Các tin mới nhất của một hội thoại: ai gửi, nội dung, giờ; ảnh, tệp hiện thành [Hình ảnh], [Tệp]."),
+        .init(names: "search_notifications", permission: "đọc",
+              summary: "Tìm trong hộp thư thông báo của ChatDock (mọi dịch vụ), không cần gõ dấu."),
+        .init(names: "send_message", permission: "gửi",
+              summary: "Gửi tin văn bản (tối đa 4000 ký tự, giữ xuống dòng) sau khi bạn bấm Gửi trong hộp xác nhận."),
+        .init(names: "open_account · wake_account · sleep_account · reload_account", permission: "điều khiển",
+              summary: "Chuyển sang tài khoản, đánh thức, cho ngủ, tải lại trang."),
+        .init(names: "set_do_not_disturb · mark_notifications_read", permission: "điều khiển",
+              summary: "Bật/tắt Không làm phiền (1 giờ, đến 8:00 sáng, đến khi tắt); đánh dấu thông báo đã đọc trong hộp thư ChatDock."),
+    ]
+
+    static let examples = [
+        "Tóm tắt các tin chưa đọc trên Zalo và Telegram.",
+        "Nhóm Gia đình trên WhatsApp đang bàn gì?",
+        "Nhắn Lan trên Messenger: tối nay 7 giờ nhé.",
+        "Bật Không làm phiền đến sáng mai.",
+        "Tìm các thông báo có chữ “đơn hàng” hôm nay.",
+    ]
 }
 private struct LicenseSettings: View {
     var body: some View {

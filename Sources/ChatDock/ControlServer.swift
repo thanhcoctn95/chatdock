@@ -27,6 +27,18 @@ enum ControlChannel {
     }
 }
 
+/// One request from an AI assistant, as shown in Settings. Holds no message content.
+struct ControlActivity: Identifiable, Equatable {
+    let id = UUID()
+    var time = Date()
+    let action: String
+    let account: String?
+    /// The conversation read or written to, if any.
+    let detail: String?
+    let outcome: String
+    let ok: Bool
+}
+
 struct ControlError: Error, Equatable {
     let code: String
     let message: String

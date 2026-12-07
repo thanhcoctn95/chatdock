@@ -230,6 +230,15 @@ final class AppModel: ObservableObject {
     private(set) lazy var remoteControl = RemoteControl(model: self)
     var controlSocketURL: URL { paths.support.appendingPathComponent(ControlChannel.socketName) }
     var controlActive: Bool { controlServer != nil }
+    /// What AI assistants did recently, newest first; kept in memory only.
+    @Published private(set) var controlActivity: [ControlActivity] = []
+
+    func recordControl(_ activity: ControlActivity) {
+        controlActivity.insert(activity, at: 0)
+        if controlActivity.count > 50 { controlActivity.removeLast(controlActivity.count - 50) }
+    }
+
+    func clearControlActivity() { controlActivity = [] }
     /// The MCP helper sits next to the app's executable (Contents/MacOS in the bundle).
     var controlHelperURL: URL {
         (Bundle.main.executableURL ?? Bundle.main.bundleURL).deletingLastPathComponent().appendingPathComponent("chatdock-mcp")
