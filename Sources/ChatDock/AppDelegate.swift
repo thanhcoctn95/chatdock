@@ -89,6 +89,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "settings": model.showSettings()
         case "downloads":
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [model] in model.showingDownloads = true }
+        case "eval":
+            let js = UserDefaults.standard.string(forKey: "debugEval") ?? ""
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [model] in
+                Task {
+                    var lines: [String] = []
+                    for account in model.accounts {
+                        guard let session = model.session(for: account.id) else { continue }
+                        let result = try? await session.webView.evaluateJavaScript(js, in: nil, contentWorld: .defaultClient)
+                        lines.append("== \(account.name): \(result ?? "nil")")
+                    }
+                    try? lines.joined(separator: "\n").write(toFile: "/tmp/chatdock-debugrun.txt", atomically: true, encoding: .utf8)
+                }
+            }
         case "test-notification":
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [model] in
                 model.notifier.postInfo(title: "Thông báo thử", body: "Nếu bạn thấy khung này, thông báo của ChatDock đã hoạt động.")

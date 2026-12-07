@@ -272,6 +272,7 @@ enum VersionHistory {
             "Bấm liên kết tệp (tài liệu, nén, nhạc, phim…) tải thẳng trong app; danh sách Tải xuống tự hiện khi bắt đầu tải, chọn được thư mục lưu tệp.",
             "Giao diện sáng/tối cho ChatDock, nhấp nháy Dock khi có tin mới, tuỳ chọn ẩn số tin trên thanh menu, trạng thái quyền thông báo và nút gửi thông báo thử trong Cài đặt.",
             "Thoát app đóng hẳn các phiên đăng nhập để lần mở sau Zalo không báo đang mở ở tab khác.",
+            "Zalo tự bấm Kích hoạt khi bị báo đang mở ở tab khác để giữ phiên luôn sẵn sàng.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
             "Cài đặt chia mục, trang Lưu trữ, biểu tượng thanh menu, giờ yên lặng và khoá app.",

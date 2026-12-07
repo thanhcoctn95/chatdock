@@ -26,6 +26,10 @@ struct TextHideRule: Hashable {
     let pattern: String
 }
 
+/// A button whose visible text matches the pattern is clicked when it appears (e.g. Zalo's
+/// "Kích hoạt" dialog that locks the page when the account is open elsewhere).
+typealias TextClickRule = TextHideRule
+
 struct ServiceDefinition: Identifiable, Hashable {
     let id: String
     let name: String
@@ -44,6 +48,7 @@ struct ServiceDefinition: Identifiable, Hashable {
     var keywords = ""
     var css = ""
     var hideByText: [TextHideRule] = []
+    var autoClick: [TextClickRule] = []
 
     var colors: [Color] { gradient.map(Color.init(hex:)) }
     var isCustom: Bool { id == ServiceCatalog.customID }
@@ -76,7 +81,8 @@ enum ServiceCatalog {
             gradient: [0x0A8CFF, 0x0061E0], domains: zalo, probe: .zalo, group: .popular,
             keywords: "nhan tin chat",
             css: ".web-change-device-banner { display: none !important; }",
-            hideByText: [TextHideRule(selector: ".system-banner__container", pattern: "Zalo PC|Zalo for desktop|Zalo cho máy tính")]
+            hideByText: [TextHideRule(selector: ".system-banner__container", pattern: "Zalo PC|Zalo for desktop|Zalo cho máy tính")],
+            autoClick: [TextClickRule(selector: ".z--btn--v2, button", pattern: "^\\s*kích hoạt\\s*$")]
         ),
         ServiceDefinition(
             id: "messenger", name: "Messenger", subtitle: "facebook.com/messages",
@@ -128,7 +134,8 @@ enum ServiceCatalog {
         ServiceDefinition(
             id: "zalo-oa", name: "Zalo OA", subtitle: "oa.zalo.me", url: "https://oa.zalo.me/manage/oa",
             glyph: "OA", gradient: [0x2A5BD7, 0x1A44B8], domains: zalo, group: .selling, experimental: true,
-            keywords: "official account ban hang"
+            keywords: "official account ban hang",
+            autoClick: [TextClickRule(selector: ".z--btn--v2, button", pattern: "^\\s*kích hoạt\\s*$")]
         ),
         ServiceDefinition(
             id: "lazada-seller", name: "Lazada Seller Center", subtitle: "sellercenter.lazada.vn",

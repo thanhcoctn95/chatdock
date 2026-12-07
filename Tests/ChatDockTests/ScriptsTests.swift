@@ -57,6 +57,50 @@ final class ScriptsTests: XCTestCase {
         (recorder.last("unread")?["count"] as? NSNumber)?.intValue
     }
 
+    func testAutoClickReportsMatchAndAppClicks() async throws {
+        let rules = [TextClickRule(selector: "button", pattern: #"^\s*kích hoạt\s*$"#)]
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let controller = config.userContentController
+        let cleanup = try XCTUnwrap(Scripts.cleanup(css: "", hideByText: [], autoClick: rules))
+        controller.addUserScript(WKUserScript(
+            source: cleanup, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
+        let recorder = Recorder()
+        controller.add(recorder, contentWorld: .defaultClient, name: "chatdockProbe")
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 800, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = webView
+        window.orderFrontRegardless()
+        windows.append(window)
+
+        webView.loadHTMLString("""
+            <button onclick="window.__clicked = (window.__clicked || 0) + 1">Kích hoạt</button>
+            <button onclick="window.__other = 1">Đăng xuất</button>
+            """, baseURL: URL(string: "https://chat.zalo.me/"))
+        await wait { recorder.last("autoclick") != nil }
+        // The page script only reports; it must never click on its own.
+        let before = try await webView.evaluateJavaScript("window.__clicked || 0", in: nil, contentWorld: .page) as? Int
+        XCTAssertEqual(before, 0)
+        XCTAssertEqual(recorder.last("autoclick")?["text"] as? String, "Kích hoạt")
+
+        // The app performs the click in the same isolated world.
+        let clickJS = try XCTUnwrap(Scripts.autoClickJS(rules))
+        let clicked = try await webView.evaluateJavaScript(clickJS, in: nil, contentWorld: .defaultClient) as? Bool
+        XCTAssertEqual(clicked, true)
+        let clicks = try await webView.evaluateJavaScript("window.__clicked || 0", in: nil, contentWorld: .page) as? Int
+        let other = try await webView.evaluateJavaScript("window.__other || 0", in: nil, contentWorld: .page) as? Int
+        XCTAssertEqual(clicks, 1, "the matching button is clicked exactly once")
+        XCTAssertEqual(other, 0, "other buttons are left alone")
+
+        // Once the dialog is gone there is nothing to click.
+        try await webView.evaluateJavaScript("document.querySelector('button').remove()", in: nil, contentWorld: .page)
+        let again = try await webView.evaluateJavaScript(clickJS, in: nil, contentWorld: .defaultClient) as? Bool
+        XCTAssertEqual(again, false)
+    }
+
     func testShimStartsHiddenAndForwardsNotifications() async throws {
         let (webView, recorder) = makeWebView(probe: .title)
         webView.loadHTMLString("<title>x</title><p>hi</p>", baseURL: URL(string: "https://chat.zalo.me/")!)

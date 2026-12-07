@@ -194,16 +194,41 @@ enum Scripts {
 
     /// Per-service cosmetic fixes (e.g. Zalo's "download Zalo PC" banners). Runs in the isolated
     /// world; the DOM is shared so styles still apply. Returns nil when there is nothing to do.
-    static func cleanup(css: String, hideByText rules: [TextHideRule]) -> String? {
-        guard !css.isEmpty || !rules.isEmpty else { return nil }
+    static func cleanup(css: String, hideByText rules: [TextHideRule], autoClick clicks: [TextClickRule] = []) -> String? {
+        guard !css.isEmpty || !rules.isEmpty || !clicks.isEmpty else { return nil }
         let payload: [String: Any] = [
             "css": css,
             "rules": rules.map { ["selector": $0.selector, "pattern": $0.pattern] },
+            "clicks": clicks.map { ["selector": $0.selector, "pattern": $0.pattern] },
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8)
         else { return nil }
         return cleanupTemplate.replacingOccurrences(of: "__CHATDOCK_CLEANUP__", with: json)
+    }
+
+    /// JS that clicks the first visible element matching an auto-click rule.
+    /// Run by the app (isolated world) after the page reports a match; returns Bool.
+    static func autoClickJS(_ rules: [TextClickRule]) -> String? {
+        guard !rules.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: rules.map { ["selector": $0.selector, "pattern": $0.pattern] }),
+              let json = String(data: data, encoding: .utf8)
+        else { return nil }
+        return """
+        (() => {
+          const rules = \(json).map((rule) => ({ selector: rule.selector, pattern: new RegExp(rule.pattern, 'i') }));
+          for (const rule of rules) {
+            for (const element of document.querySelectorAll(rule.selector)) {
+              if (!rule.pattern.test((element.textContent || '').trim())) continue;
+              const box = element.getBoundingClientRect();
+              if (box.width === 0 || box.height === 0) continue;
+              element.click();
+              return true;
+            }
+          }
+          return false;
+        })()
+        """
     }
 
     private static let cleanupTemplate = #"""
@@ -212,6 +237,10 @@ enum Scripts {
       if (window.__chatdockCleanup) return;
       window.__chatdockCleanup = true;
       const config = __CHATDOCK_CLEANUP__;
+      const handlers = window.webkit && window.webkit.messageHandlers;
+      const post = (message) => {
+        try { handlers && handlers.chatdockProbe && handlers.chatdockProbe.postMessage(message); } catch (_) {}
+      };
       if (config.css) {
         const style = document.createElement('style');
         style.dataset.chatdock = 'cleanup';
@@ -219,10 +248,29 @@ enum Scripts {
         (document.head || document.documentElement).appendChild(style);
       }
       const rules = config.rules.map((rule) => ({ selector: rule.selector, pattern: new RegExp(rule.pattern, 'i') }));
-      if (!rules.length) return;
+      const clickRules = (config.clicks || []).map((rule) => ({ selector: rule.selector, pattern: new RegExp(rule.pattern, 'i') }));
+      if (!rules.length && !clickRules.length) return;
+      // Detection only: the page reports a matching button and the app performs the click
+      // (WebSession). A page-local cooldown cannot survive the reload Zalo does after
+      // "Kích hoạt", and storage in this isolated world does not persist either, so the
+      // real cooldown lives in the app. The 2s post throttle just keeps the sweep quiet.
+      let lastAutoPost = 0;
       let queued = false;
       const sweep = () => {
         queued = false;
+        for (const rule of clickRules) {
+          for (const element of document.querySelectorAll(rule.selector)) {
+            const text = (element.textContent || '').trim();
+            if (!rule.pattern.test(text)) continue;
+            const box = element.getBoundingClientRect();
+            if (box.width === 0 || box.height === 0) continue;
+            if (Date.now() - lastAutoPost > 2000) {
+              lastAutoPost = Date.now();
+              post({ type: 'autoclick', text: text.slice(0, 40) });
+            }
+            break;
+          }
+        }
         for (const rule of rules) {
           document.querySelectorAll(rule.selector).forEach((element) => {
             const hide = rule.pattern.test(element.textContent || '');

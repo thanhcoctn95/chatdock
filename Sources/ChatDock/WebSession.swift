@@ -27,9 +27,12 @@ final class WebSession: NSObject {
     private var activeDownloads: [ObjectIdentifier: DownloadItem] = [:]
     /// Downloads started by a sub-frame (ads, embeds) rather than the service itself; always confirmed.
     private var untrustedDownloads = Set<ObjectIdentifier>()
+    private var lastAutoClick = Date.distantPast
+    private var autoClickJS: String?
 
     init(account: Account, model: AppModel, trackerRules: WKContentRuleList? = nil) {
         accountID = account.id
+        autoClickJS = Scripts.autoClickJS(account.service.autoClick)
         allowedDomains = account.allowedDomains
         mediaAccess = account.mediaAccess
         self.model = model
@@ -117,7 +120,7 @@ final class WebSession: NSObject {
             source: Scripts.probe(account.service.probe), injectionTime: .atDocumentEnd,
             forMainFrameOnly: true, in: .defaultClient
         ))
-        if let cleanup = Scripts.cleanup(css: account.service.css, hideByText: account.service.hideByText) {
+        if let cleanup = Scripts.cleanup(css: account.service.css, hideByText: account.service.hideByText, autoClick: account.service.autoClick) {
             controller.addUserScript(WKUserScript(
                 source: cleanup, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
             ))
@@ -240,6 +243,20 @@ final class WebSession: NSObject {
         case "unread":
             let count = (body["count"] as? NSNumber)?.intValue ?? 0
             model?.setUnread(accountID: accountID, count: max(0, count))
+        case "autoclick":
+            // The page only detects; the app clicks. The cooldown lives here because the
+            // page reloads after "Kích hoạt" (fresh JS world) and isolated-world storage
+            // does not persist, so any page-local throttle turns into a click storm.
+            guard Date().timeIntervalSince(lastAutoClick) >= 45,
+                  let js = autoClickJS else { return }
+            let text = body["text"] as? String ?? ""
+            Task { [weak self] in
+                guard let self else { return }
+                let clicked = (try? await self.webView.evaluateJavaScript(js, in: nil, contentWorld: .defaultClient)) as? Bool
+                guard clicked == true else { return }
+                self.lastAutoClick = Date()
+                self.model?.log.write("page.autoclick", ["account": self.accountID.uuidString, "text": text])
+            }
         default:
             break
         }
