@@ -38,6 +38,10 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Tải về") {
+                    Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
+                }
+
                 Section("Hệ thống") {
                     Toggle("Mở ChatDock khi đăng nhập máy", isOn: Binding(
                         get: { model.launchAtLogin },

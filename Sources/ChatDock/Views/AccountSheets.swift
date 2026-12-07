@@ -118,6 +118,9 @@ struct AccountEditView: View {
                 Picker("Chế độ chạy", selection: $account.sleepPolicy) {
                     ForEach(SleepPolicy.allCases) { Text($0.label).tag($0) }
                 }
+                Picker("Camera và micro", selection: $account.mediaAccess) {
+                    ForEach(MediaAccess.allCases) { Text($0.label).tag($0) }
+                }
                 Picker("Cỡ chữ trang", selection: $account.zoom) {
                     ForEach(zoomLevels, id: \.self) { Text("\(Int(($0 * 100).rounded()))%").tag($0) }
                     if !zoomLevels.contains(account.zoom) {
@@ -127,7 +130,7 @@ struct AccountEditView: View {
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
-            .frame(height: account.service.isCustom ? 300 : 260)
+            .frame(height: account.service.isCustom ? 340 : 300)
 
             HStack {
                 Button("Đăng xuất…", role: .destructive) { confirmSignOut = true }
@@ -147,6 +150,7 @@ struct AccountEditView: View {
                         stored.showBadge = edited.showBadge
                         stored.sleepPolicy = edited.sleepPolicy
                         stored.zoom = edited.zoom
+                        stored.mediaAccess = edited.mediaAccess
                         if stored.service.isCustom, let newURL { stored.customURL = newURL }
                     }
                     dismiss()

@@ -172,6 +172,7 @@ enum Scripts {
         value: Object.freeze({ setActive, click, version: 1 }),
         configurable: false, enumerable: false, writable: false
       });
+      post({ type: 'hello' });
     })();
     """#
 
@@ -206,6 +207,9 @@ enum Scripts {
 
       let waDb = null;
       let waOpening = false;
+      let waCache = null;
+      let waCacheAt = 0;
+      let waCacheTitle = null;
 
       const counters = {
         zalo() {
@@ -227,17 +231,23 @@ enum Scripts {
           return Math.max(sum, total ? 6 : 1);
         },
 
+        // facebook.com's title count mixes in bell notifications and friend requests, so count
+        // unread rows in the conversation list instead and use the title only before it renders.
         messenger() {
-          const title = fromTitle();
-          if (title > 0) return title;
-          let sum = 0;
-          const prefixes = ['/t/', '/messages/t/', '/requests/t/', '/messages/requests/t/', '/marketplace/t/', '/messages/marketplace/t/'];
-          for (const prefix of prefixes) {
-            const anchor = document.querySelector(`a[href^="${prefix}"][role="link"][tabindex="0"][aria-label]`);
-            const label = anchor ? anchor.getAttribute('aria-label') || '' : '';
-            if (/unread|chưa đọc/i.test(label)) sum += toInt(label);
+          const links = document.querySelectorAll('a[href*="/t/"][role="link"]');
+          if (!links.length) return location.hostname.endsWith('messenger.com') ? fromTitle() : 0;
+          const unreadLabel = /unread|chưa đọc|mark as read|đánh dấu là đã đọc/i;
+          const seen = new Set();
+          for (const link of links) {
+            const href = link.getAttribute('href') || '';
+            const thread = (href.match(/\/t\/([^/?#]+)/) || [])[1];
+            if (!thread || seen.has(thread)) continue;
+            const row = link.closest('[role="row"], [role="listitem"], [data-testid="mwthreadlist-item"]') || link;
+            const labels = [link.getAttribute('aria-label') || ''];
+            row.querySelectorAll('[aria-label]').forEach((el) => labels.push(el.getAttribute('aria-label') || ''));
+            if (labels.some((label) => unreadLabel.test(label))) seen.add(thread);
           }
-          return sum;
+          return seen.size;
         },
 
         telegram() {
@@ -253,6 +263,10 @@ enum Scripts {
         },
 
         whatsapp() {
+          // Reading the whole chat store is not free; only re-read when the title changes
+          // (WhatsApp updates it on new messages) or every 15 seconds.
+          const now = Date.now();
+          if (waCache != null && document.title === waCacheTitle && now - waCacheAt < 15000) return waCache;
           return new Promise((resolve) => {
             const fallback = () => resolve(fromTitle());
             if (!waDb) {
@@ -276,10 +290,16 @@ enum Scripts {
               const query = waDb.transaction('chat', 'readonly').objectStore('chat').getAll();
               query.onsuccess = () => {
                 let sum = 0;
+                const nowSeconds = Date.now() / 1000;
                 for (const chat of query.result || []) {
-                  const muted = (chat.muteExpiration && chat.muteExpiration !== 0) || chat.isAutoMuted;
+                  // muteExpiration is a Unix time in seconds, -1 for "always"; an expired mute is 0 or in the past.
+                  const expiry = Number(chat.muteExpiration) || 0;
+                  const muted = expiry === -1 || expiry > nowSeconds || !!chat.isAutoMuted;
                   if (chat.unreadCount > 0 && !chat.archive && !muted) sum += chat.unreadCount;
                 }
+                waCache = sum;
+                waCacheAt = Date.now();
+                waCacheTitle = document.title;
                 resolve(sum);
               };
               query.onerror = fallback;
@@ -294,15 +314,13 @@ enum Scripts {
       };
 
       let lastCount = -1;
-      let lastTitle = null;
       const tick = async () => {
         let count = 0;
         try { count = await (counters[SERVICE] || counters.title)(); } catch (_) { count = fromTitle(); }
         if (!Number.isFinite(count) || count < 0) count = 0;
-        if (count !== lastCount || document.title !== lastTitle) {
+        if (count !== lastCount) {
           lastCount = count;
-          lastTitle = document.title;
-          post({ type: 'unread', count, title: document.title });
+          post({ type: 'unread', count });
         }
       };
       setInterval(tick, 2000);

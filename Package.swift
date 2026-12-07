@@ -9,6 +9,11 @@ let package = Package(
             name: "ChatDock",
             path: "Sources/ChatDock",
             linkerSettings: [.linkedLibrary("sqlite3")]
-        )
+        ),
+        .testTarget(
+            name: "ChatDockTests",
+            dependencies: ["ChatDock"],
+            path: "Tests/ChatDockTests"
+        ),
     ]
 )

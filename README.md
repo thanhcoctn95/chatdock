@@ -18,6 +18,7 @@ và trang tuỳ chỉnh vào một cửa sổ. Mỗi tài khoản có kho cookie
 ```sh
 ./scripts/build-app.sh   # tạo build/ChatDock.app (tự ký bằng chứng chỉ Apple Development nếu có)
 ./scripts/install.sh     # build, cài vào /Applications và mở app
+swift test               # test hộp thư (FTS5), kiểm tra nguồn tin nhắn, script đếm tin chưa đọc
 ```
 
 Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.
@@ -29,6 +30,9 @@ Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.
   thông báo và không tự đánh dấu đã đọc.
 - `Scripts.probe` chạy trong vùng JS cô lập (trang web không nhìn thấy) và đếm tin chưa đọc
   2 giây một lần.
+- App chỉ nhận tin từ khung chính của chính dịch vụ đó; iframe quảng cáo, khung nhúng và cửa sổ
+  bật lên không thể tạo thông báo giả hay đổi số chưa đọc. Trang không tự mở cửa sổ hay ứng dụng
+  khác nếu người dùng không bấm.
 - Nếu Zalo, Messenger… đổi giao diện khiến số chưa đọc sai, hãy sửa selector trong `Scripts.swift`.
 
 ## Dữ liệu

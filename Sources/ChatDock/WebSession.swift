@@ -19,20 +19,26 @@ final class WebSession: NSObject {
     let webView: WKWebView
     var lastActive = Date()
     var allowedDomains: [String]
+    var mediaAccess: MediaAccess
 
     private weak var model: AppModel?
     private var activeState: Bool?
     private var popups: [PopupWindow] = []
+    private var activeDownloads = Set<ObjectIdentifier>()
+    /// Downloads started by a sub-frame (ads, embeds) rather than the service itself; always confirmed.
+    private var untrustedDownloads = Set<ObjectIdentifier>()
 
     init(account: Account, model: AppModel) {
         accountID = account.id
         allowedDomains = account.allowedDomains
+        mediaAccess = account.mediaAccess
         self.model = model
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: account.id)
         config.applicationNameForUserAgent = Scripts.applicationNameForUserAgent
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Leaves WebKit's popup blocker on: window.open only works from a real click.
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = config.userContentController
@@ -61,10 +67,18 @@ final class WebSession: NSObject {
         webView.load(URLRequest(url: account.startURL))
     }
 
+    /// On a call, sharing the camera/mic, or downloading: putting it to sleep would cut that off.
+    var isBusy: Bool {
+        !activeDownloads.isEmpty
+            || webView.cameraCaptureState != .none
+            || webView.microphoneCaptureState != .none
+    }
+
     func teardown() {
         for popup in popups { popup.close() }
         popups.removeAll()
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
+        webView.configuration.userContentController.removeAllUserScripts()
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -92,9 +106,36 @@ final class WebSession: NSObject {
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     }
 
+    /// Only the service's own top-level page may talk to the app. Iframes (ads, embeds) and
+    /// popup windows share the same message handlers, so they are rejected here.
+    private func isTrusted(_ message: WKScriptMessage) -> Bool {
+        guard message.webView === webView else { return false }
+        let origin = message.frameInfo.securityOrigin
+        return Self.trusts(
+            isMainFrame: message.frameInfo.isMainFrame, scheme: origin.protocol, host: origin.host,
+            domains: allowedDomains
+        )
+    }
+
+    nonisolated static func trusts(isMainFrame: Bool, scheme: String, host: String, domains: [String]) -> Bool {
+        guard isMainFrame, ["http", "https"].contains(scheme.lowercased()) else { return false }
+        return Self.host(host, belongsTo: domains)
+    }
+
     fileprivate func receive(_ message: WKScriptMessage) {
+        guard isTrusted(message) else {
+            model?.log.write("message.rejected", [
+                "account": accountID.uuidString,
+                "mainFrame": message.frameInfo.isMainFrame,
+                "ownView": message.webView === webView,
+            ])
+            return
+        }
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
+        case "hello":
+            activeState = nil
+            model?.refreshActivity(of: self)
         case "notify":
             model?.handleNotification(
                 accountID: accountID,
@@ -110,7 +151,7 @@ final class WebSession: NSObject {
             }
         case "unread":
             let count = (body["count"] as? NSNumber)?.intValue ?? 0
-            model?.setUnread(accountID: accountID, count: count, title: body["title"] as? String ?? "")
+            model?.setUnread(accountID: accountID, count: max(0, count))
         default:
             break
         }
@@ -120,30 +161,56 @@ final class WebSession: NSObject {
         popups.removeAll { $0 === popup }
     }
 
-    /// Facebook wraps outbound links in l.facebook.com/l.php?u=<target>.
-    static func unwrapRedirect(_ url: URL) -> URL? {
-        guard let host = url.host?.lowercased(), host.hasPrefix("l."), url.path == "/l.php",
-              let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                  .queryItems?.first(where: { $0.name == "u" })?.value
-        else { return nil }
-        return URL(string: target)
+    fileprivate func adopt(_ download: WKDownload, untrusted: Bool) {
+        download.delegate = self
+        activeDownloads.insert(ObjectIdentifier(download))
+        if untrusted { untrustedDownloads.insert(ObjectIdentifier(download)) }
     }
 
-    static func isWebScheme(_ url: URL) -> Bool {
+    private func finish(_ download: WKDownload) {
+        activeDownloads.remove(ObjectIdentifier(download))
+        untrustedDownloads.remove(ObjectIdentifier(download))
+    }
+
+    nonisolated static func host(_ host: String, belongsTo domains: [String]) -> Bool {
+        let host = host.lowercased()
+        return domains.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// Facebook wraps outbound links in l.facebook.com/l.php?u=<target>.
+    nonisolated static func unwrapRedirect(_ url: URL) -> URL? {
+        guard let host = url.host?.lowercased(), host.hasPrefix("l."), url.path == "/l.php",
+              let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                  .queryItems?.first(where: { $0.name == "u" })?.value,
+              let unwrapped = URL(string: target), isWebScheme(unwrapped)
+        else { return nil }
+        return unwrapped
+    }
+
+    nonisolated static func isWebScheme(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "")
     }
 
-    static func isInternalScheme(_ url: URL) -> Bool {
+    nonisolated static func isInternalScheme(_ url: URL) -> Bool {
         ["about", "blob", "data", "javascript"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    /// Schemes a page must never hand to macOS, even on a click.
+    nonisolated static func isBlockedScheme(_ url: URL) -> Bool {
+        ["file", "x-apple.systempreferences", "applescript", "javascript", "vbscript"]
+            .contains(url.scheme?.lowercased() ?? "")
     }
 
     static func openExternally(_ url: URL) {
         NSWorkspace.shared.open(unwrapRedirect(url) ?? url)
     }
 
-    static func uniqueDownloadURL(for filename: String) -> URL {
-        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-        let clean = filename.replacingOccurrences(of: "/", with: "-")
+    nonisolated static func uniqueDownloadURL(for filename: String, in folder: URL? = nil) -> URL {
+        let folder = folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let clean = filename
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
         let name = clean.isEmpty ? "download" : clean
         let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
@@ -156,20 +223,32 @@ final class WebSession: NSObject {
         }
         return candidate
     }
+
+    /// Shared by the account view and its popups.
+    static func responsePolicy(for response: WKNavigationResponse) -> WKNavigationResponsePolicy {
+        if let http = response.response as? HTTPURLResponse,
+           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disposition.lowercased().hasPrefix("attachment") {
+            return .download
+        }
+        return response.canShowMIMEType ? .allow : .download
+    }
 }
 
 extension WebSession: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         if navigationAction.shouldPerformDownload { return .download }
         guard let url = navigationAction.request.url else { return .allow }
+        if Self.isBlockedScheme(url) { return .cancel }
         if Self.isInternalScheme(url) { return .allow }
+        let clicked = navigationAction.navigationType == .linkActivated
         if !Self.isWebScheme(url) {
-            NSWorkspace.shared.open(url)
+            // tel:, mailto:, zalo:, tg:… are only handed to macOS when the user clicked them.
+            if clicked { NSWorkspace.shared.open(url) }
             return .cancel
         }
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-        if mainFrame, navigationAction.navigationType == .linkActivated,
-           Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
+        if mainFrame, clicked, Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
             Self.openExternally(url)
             return .cancel
         }
@@ -177,20 +256,15 @@ extension WebSession: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        if let http = navigationResponse.response as? HTTPURLResponse,
-           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
-           disposition.lowercased().hasPrefix("attachment") {
-            return .download
-        }
-        return navigationResponse.canShowMIMEType ? .allow : .download
+        Self.responsePolicy(for: navigationResponse)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = self
+        adopt(download, untrusted: !(navigationAction.targetFrame?.isMainFrame ?? true))
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        download.delegate = self
+        adopt(download, untrusted: !navigationResponse.isForMainFrame)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -199,7 +273,6 @@ extension WebSession: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         activeState = nil
-        model?.refreshActivity(of: self)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -238,14 +311,17 @@ extension WebSession: WKUIDelegate {
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url, Self.isWebScheme(url) {
-            if Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
-                Self.openExternally(url)
+        if let url = navigationAction.request.url {
+            if Self.isBlockedScheme(url) { return nil }
+            if Self.isWebScheme(url) {
+                if Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
+                    Self.openExternally(url)
+                    return nil
+                }
+            } else if !Self.isInternalScheme(url), !url.absoluteString.isEmpty {
+                NSWorkspace.shared.open(url)
                 return nil
             }
-        } else if let url = navigationAction.request.url, !Self.isInternalScheme(url), url.absoluteString != "" {
-            NSWorkspace.shared.open(url)
-            return nil
         }
         let popup = PopupWindow(configuration: configuration, features: windowFeatures, owner: self)
         popups.append(popup)
@@ -302,8 +378,14 @@ extension WebSession: WKUIDelegate {
         _ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
         initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType
     ) async -> WKPermissionDecision {
-        let host = origin.host.lowercased()
-        return allowedDomains.contains { host == $0 || host.hasSuffix("." + $0) } ? .grant : .prompt
+        guard frame.isMainFrame || Self.host(frame.securityOrigin.host, belongsTo: allowedDomains),
+              Self.host(origin.host, belongsTo: allowedDomains)
+        else { return .deny }
+        switch mediaAccess {
+        case .allow: return .grant
+        case .deny: return .deny
+        case .ask: return .prompt
+        }
     }
 
     private func present(_ alert: NSAlert, in webView: WKWebView) async -> NSApplication.ModalResponse {
@@ -314,16 +396,36 @@ extension WebSession: WKUIDelegate {
 
 extension WebSession: WKDownloadDelegate {
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        let destination = Self.uniqueDownloadURL(for: suggestedFilename)
-        model?.log.write("download.started", ["account": accountID.uuidString])
-        return destination
+        let untrusted = untrustedDownloads.contains(ObjectIdentifier(download))
+        let ask = untrusted || (model?.settings.askDownloadLocation ?? false)
+        guard ask else {
+            model?.log.write("download.started", ["account": accountID.uuidString])
+            return Self.uniqueDownloadURL(for: suggestedFilename)
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = Self.uniqueDownloadURL(for: suggestedFilename).lastPathComponent
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        if untrusted {
+            panel.message = "Một khung nhúng trong trang muốn tải tệp này về. Chỉ lưu nếu bạn tin nguồn này."
+        }
+        NSApp.activate()
+        let response = await panel.begin()
+        guard response == .OK, let url = panel.url else {
+            finish(download)
+            return nil
+        }
+        if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
+        model?.log.write("download.started", ["account": accountID.uuidString, "asked": true])
+        return url
     }
 
     func downloadDidFinish(_ download: WKDownload) {
+        finish(download)
         model?.downloadFinished(accountID: accountID)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        finish(download)
         model?.log.write("download.failed", ["account": accountID.uuidString, "code": (error as NSError).code])
     }
 }
@@ -355,6 +457,12 @@ final class PopupWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationD
         window.delegate = self
         window.title = "Đang tải…"
         window.center()
+        // A popup that never navigates anywhere visible (e.g. about:blank used as a handle) is
+        // closed instead of lingering invisibly.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self, !self.shown else { return }
+            self.close()
+        }
     }
 
     func close() { window.close() }
@@ -367,20 +475,37 @@ final class PopupWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationD
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = navigationAction.request.url else { return .allow }
-        if navigationAction.shouldPerformDownload, let owner {
-            owner.webView.startDownload(using: navigationAction.request) { $0.delegate = owner }
+        if navigationAction.shouldPerformDownload { return .download }
+        if WebSession.isBlockedScheme(url) { return .cancel }
+        if WebSession.isInternalScheme(url) { return .allow }
+        let domains = owner?.allowedDomains ?? []
+        if !WebSession.isWebScheme(url) {
+            if navigationAction.navigationType == .linkActivated || !shown { NSWorkspace.shared.open(url) }
             if !shown { close() }
             return .cancel
         }
-        if WebSession.isInternalScheme(url) { return .allow }
-        let domains = owner?.allowedDomains ?? []
-        if !WebSession.isWebScheme(url) || WebSession.unwrapRedirect(url) != nil || (!shown && !url.belongs(to: domains)) {
+        if WebSession.unwrapRedirect(url) != nil || (!shown && !url.belongs(to: domains)) {
             WebSession.openExternally(url)
             if !shown { close() }
             return .cancel
         }
-        showIfNeeded()
         return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let policy = WebSession.responsePolicy(for: navigationResponse)
+        if policy == .allow, navigationResponse.isForMainFrame { showIfNeeded() }
+        return policy
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        owner?.adopt(download, untrusted: !(navigationAction.targetFrame?.isMainFrame ?? true))
+        if !shown { close() }
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        owner?.adopt(download, untrusted: !navigationResponse.isForMainFrame)
+        if !shown { close() }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -391,7 +516,9 @@ final class PopupWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationD
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
+        if let url = navigationAction.request.url, !WebSession.isBlockedScheme(url) {
+            webView.load(URLRequest(url: url))
+        }
         return nil
     }
 

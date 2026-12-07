@@ -21,6 +21,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let accountMenu = NSMenu(title: "Tài khoản")
     private var cancellables = Set<AnyCancellable>()
 
+    /// The notification delegate must exist before launch finishes, or a click on a banner that
+    /// relaunched the app is delivered to nobody.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        model.notifier.start()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let hosting = NSHostingController(rootView: ContentView().environmentObject(model))
         hosting.sizingOptions = []
@@ -96,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func zoomReset(_ sender: Any?) { model.zoom(by: nil) }
     @objc func nextAccount(_ sender: Any?) { model.selectNeighbor(1) }
     @objc func previousAccount(_ sender: Any?) { model.selectNeighbor(-1) }
-    @objc func sleepAccount(_ sender: Any?) { if let id = model.selectedID { model.sleep(id) } }
+    @objc func sleepAccount(_ sender: Any?) { if let id = model.selectedID { model.requestSleep(id) } }
     @objc func toggleDoNotDisturb(_ sender: Any?) { model.settings.doNotDisturb.toggle() }
     @objc func showMainWindow(_ sender: Any?) { model.showMainWindow() }
 

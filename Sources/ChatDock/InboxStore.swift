@@ -17,6 +17,7 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 /// Local history of every notification the accounts produced, searchable without diacritics.
 final class InboxStore {
     private var db: OpaquePointer?
+    private(set) var hasFullTextSearch = false
 
     init(url: URL) {
         if sqlite3_open(url.path, &db) != SQLITE_OK {
@@ -40,6 +41,37 @@ final class InboxStore {
             """)
         run("CREATE INDEX IF NOT EXISTS entries_time ON entries(time DESC)")
         run("CREATE INDEX IF NOT EXISTS entries_account ON entries(account_id, is_read)")
+        setUpFullTextSearch()
+    }
+
+    /// Trigram FTS5 keeps substring matching ("chao" finds "Xin chào bạn") without scanning every
+    /// row. Falls back to LIKE if this SQLite build lacks FTS5.
+    private func setUpFullTextSearch() {
+        var existed = false
+        run("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries_fts'") { _ in existed = true }
+        guard run("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts
+            USING fts5(folded, content='entries', content_rowid='id', tokenize='trigram')
+            """)
+        else { return }
+        run("""
+            CREATE TRIGGER IF NOT EXISTS entries_fts_insert AFTER INSERT ON entries BEGIN
+              INSERT INTO entries_fts(rowid, folded) VALUES (new.id, new.folded);
+            END
+            """)
+        run("""
+            CREATE TRIGGER IF NOT EXISTS entries_fts_delete AFTER DELETE ON entries BEGIN
+              INSERT INTO entries_fts(entries_fts, rowid, folded) VALUES ('delete', old.id, old.folded);
+            END
+            """)
+        run("""
+            CREATE TRIGGER IF NOT EXISTS entries_fts_update AFTER UPDATE OF folded ON entries BEGIN
+              INSERT INTO entries_fts(entries_fts, rowid, folded) VALUES ('delete', old.id, old.folded);
+              INSERT INTO entries_fts(rowid, folded) VALUES (new.id, new.folded);
+            END
+            """)
+        if !existed { run("INSERT INTO entries_fts(entries_fts) VALUES ('rebuild')") }
+        hasFullTextSearch = true
     }
 
     deinit { sqlite3_close(db) }
@@ -59,20 +91,35 @@ final class InboxStore {
         return ok ? sqlite3_last_insert_rowid(db) : 0
     }
 
+    /// Every word must appear somewhere in the title or body, in any order, ignoring accents.
     func list(search: String, unreadOnly: Bool, limit: Int = 500) -> [InboxEntry] {
-        let needle = Self.fold(search.trimmingCharacters(in: .whitespacesAndNewlines))
-        let escaped = needle
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "%", with: "\\%")
-            .replacingOccurrences(of: "_", with: "\\_")
+        let terms = Self.fold(search).split(whereSeparator: \.isWhitespace).map(String.init)
+        var conditions: [String] = []
+        var binds: [Any] = []
+        // Trigrams need at least three characters; shorter words are matched with LIKE.
+        let indexed = hasFullTextSearch ? terms.filter { $0.count >= 3 } : []
+        if !indexed.isEmpty {
+            conditions.append("id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)")
+            binds.append(indexed.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " "))
+        }
+        for term in terms where !indexed.contains(term) {
+            let escaped = term
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+            conditions.append("folded LIKE ? ESCAPE '\\'")
+            binds.append("%" + escaped + "%")
+        }
+        if unreadOnly { conditions.append("is_read = 0") }
+        binds.append(limit)
+        let filter = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
         var entries: [InboxEntry] = []
         run(
             """
             SELECT id, account_id, service_id, time, title, body, notification_id, is_read FROM entries
-            WHERE (?1 = '' OR folded LIKE ?2 ESCAPE '\\') AND (?3 = 0 OR is_read = 0)
-            ORDER BY time DESC LIMIT ?4
+            \(filter) ORDER BY time DESC LIMIT ?
             """,
-            [needle, "%" + escaped + "%", unreadOnly, limit]
+            binds
         ) { stmt in
             guard let account = UUID(uuidString: Self.text(stmt, 1)) else { return }
             entries.append(InboxEntry(

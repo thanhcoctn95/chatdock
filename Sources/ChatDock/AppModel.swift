@@ -26,7 +26,6 @@ final class AppModel: ObservableObject {
         didSet { if panel != oldValue { updateActivity() } }
     }
     @Published private(set) var unread: [UUID: Int] = [:]
-    @Published private(set) var pageTitles: [UUID: String] = [:]
     @Published private(set) var awake: Set<UUID> = []
     @Published private(set) var loading: Set<UUID> = []
     @Published private(set) var inboxUnread = 0
@@ -46,6 +45,7 @@ final class AppModel: ObservableObject {
     private var sleepTimer: Timer?
     private var recentNotifications: [String: Date] = [:]
     private var observers: [NSObjectProtocol] = []
+    private var pendingStoreRemovals: [UUID] = []
 
     private init() {
         log = DiagnosticsLog(url: paths.diagnostics)
@@ -57,9 +57,11 @@ final class AppModel: ObservableObject {
     func bootstrap() {
         loadProfile()
         log.write("launch", ["accounts": accounts.count, "version": Bundle.main.shortVersion])
-        notifier.start()
         inbox.prune(keepDays: settings.inboxKeepDays)
         refreshInbox()
+        // Nothing has opened these stores yet in this process, so WebKit can delete them now.
+        let leftovers = pendingStoreRemovals
+        Task { for id in leftovers { await removeDataStore(id) } }
 
         if selectedID == nil || account(selectedID!) == nil { selectedID = accounts.first?.id }
         if let selectedID { wake(selectedID) }
@@ -128,11 +130,10 @@ final class AppModel: ObservableObject {
         accounts[index] = updated
         saveProfile()
         if let session = sessions[id] {
+            session.mediaAccess = updated.mediaAccess
+            session.allowedDomains = updated.allowedDomains
             if updated.zoom != old.zoom { session.setZoom(updated.zoom) }
-            if updated.startURL != old.startURL {
-                session.allowedDomains = updated.allowedDomains
-                session.load(updated.startURL)
-            }
+            if updated.startURL != old.startURL { session.load(updated.startURL) }
         }
         if !updated.notificationsEnabled { notifier.removeAll(accountID: id) }
         applyDockBadge()
@@ -161,16 +162,34 @@ final class AppModel: ObservableObject {
         refreshInbox()
         log.write("account.removed", ["account": id.uuidString])
         if let selectedID { select(selectedID) } else { arrangeStack(); updateActivity() }
+        // Recorded before anything else so a crash or quit mid-way still cleans up next launch.
+        pendingStoreRemovals.append(id)
+        saveProfile()
         Task {
             await session?.clearWebsiteData()
             self.sleep(id)
-            try? await Task.sleep(for: .seconds(2))
-            do {
-                try await WKWebsiteDataStore.remove(forIdentifier: id)
-            } catch {
-                self.log.write("datastore.remove.failed", ["account": id.uuidString, "error": "\(error)"])
-            }
+            // WebKit refuses to delete a store while a web content process still holds it.
+            try? await Task.sleep(for: .seconds(3))
+            await self.removeDataStore(id)
         }
+    }
+
+    private func removeDataStore(_ id: UUID) async {
+        // WebKit crashes (null main RunLoop in removeDataStoreWithIdentifierImpl) if this is the
+        // first WebKit call in the process; creating any data store initializes it first.
+        _ = WKWebsiteDataStore.nonPersistent()
+        do {
+            try await WKWebsiteDataStore.remove(forIdentifier: id)
+            log.write("datastore.removed", ["account": id.uuidString])
+        } catch {
+            let alreadyGone = await !WKWebsiteDataStore.allDataStoreIdentifiers.contains(id)
+            log.write("datastore.remove.failed", [
+                "account": id.uuidString, "error": "\(error)", "alreadyGone": alreadyGone,
+            ])
+            guard alreadyGone else { return }
+        }
+        pendingStoreRemovals.removeAll { $0 == id }
+        saveProfile()
     }
 
     func signOut(_ id: UUID) {
@@ -237,6 +256,20 @@ final class AppModel: ObservableObject {
         arrangeStack()
     }
 
+    /// Sleep chosen by the user; asks first when that would end a call or a download.
+    func requestSleep(_ id: UUID) {
+        guard let session = sessions[id] else { return }
+        if session.isBusy {
+            let alert = NSAlert()
+            alert.messageText = "Tài khoản đang gọi hoặc đang tải tệp"
+            alert.informativeText = "Cho ngủ bây giờ sẽ ngắt cuộc gọi và huỷ các tệp đang tải. Vẫn tiếp tục?"
+            alert.addButton(withTitle: "Cho ngủ")
+            alert.addButton(withTitle: "Huỷ")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        sleep(id)
+    }
+
     func reload(_ id: UUID) {
         if let session = sessions[id] { session.reload() } else { wake(id) }
     }
@@ -254,7 +287,8 @@ final class AppModel: ObservableObject {
     private func sleepIdleAccounts() {
         let limit = Double(max(settings.sleepAfterMinutes, 1)) * 60
         for account in accounts where account.sleepPolicy == .smart && account.id != selectedID {
-            if let session = sessions[account.id], Date().timeIntervalSince(session.lastActive) > limit {
+            if let session = sessions[account.id], !session.isBusy,
+               Date().timeIntervalSince(session.lastActive) > limit {
                 sleep(account.id)
             }
         }
@@ -314,8 +348,7 @@ final class AppModel: ObservableObject {
         if value { loading.insert(accountID) } else { loading.remove(accountID) }
     }
 
-    func setUnread(accountID: UUID, count: Int, title: String) {
-        pageTitles[accountID] = title
+    func setUnread(accountID: UUID, count: Int) {
         guard unread[accountID] != count else { return }
         unread[accountID] = count
         log.write("unread", ["account": accountID.uuidString, "count": count])
@@ -383,6 +416,7 @@ final class AppModel: ObservableObject {
 
     func downloadFinished(accountID: UUID) {
         log.write("download.finished", ["account": accountID.uuidString])
+        guard settings.notificationsEnabled, !settings.doNotDisturb else { return }
         notifier.postInfo(title: "Đã tải xong", body: "Tệp đã được lưu vào thư mục Tải về.")
     }
 
@@ -409,6 +443,7 @@ final class AppModel: ObservableObject {
             accounts = profile.accounts
             settings = profile.settings
             selectedID = profile.selectedID
+            pendingStoreRemovals = profile.pendingStoreRemovals
         } catch {
             log.write("profile.decode.failed", ["error": "\(error)"])
             try? FileManager.default.copyItem(at: paths.profile, to: paths.profile.appendingPathExtension("broken"))
@@ -420,6 +455,7 @@ final class AppModel: ObservableObject {
         profile.accounts = accounts
         profile.settings = settings
         profile.selectedID = selectedID
+        profile.pendingStoreRemovals = pendingStoreRemovals
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(profile) else { return }

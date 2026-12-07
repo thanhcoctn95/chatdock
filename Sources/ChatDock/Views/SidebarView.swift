@@ -128,7 +128,7 @@ private struct SidebarAccountButton: View {
         if asleep {
             Button("Đánh thức") { model.wake(account.id) }
         } else {
-            Button("Cho ngủ ngay") { model.sleep(account.id) }
+            Button("Cho ngủ ngay") { model.requestSleep(account.id) }
         }
         Divider()
         Toggle("Thông báo", isOn: Binding(

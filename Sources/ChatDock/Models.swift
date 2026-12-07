@@ -94,6 +94,20 @@ enum SleepPolicy: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum MediaAccess: String, Codable, CaseIterable, Identifiable {
+    case ask, allow, deny
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ask: "Hỏi mỗi lần"
+        case .allow: "Luôn cho phép"
+        case .deny: "Luôn chặn"
+        }
+    }
+}
+
 struct Account: Codable, Identifiable, Hashable {
     var id: UUID
     var serviceID: String
@@ -103,11 +117,12 @@ struct Account: Codable, Identifiable, Hashable {
     var showBadge: Bool
     var sleepPolicy: SleepPolicy
     var zoom: Double
+    var mediaAccess: MediaAccess
 
     init(
         id: UUID = UUID(), serviceID: String, name: String, customURL: String? = nil,
         notificationsEnabled: Bool = true, showBadge: Bool = true,
-        sleepPolicy: SleepPolicy = .alwaysAwake, zoom: Double = 1
+        sleepPolicy: SleepPolicy = .alwaysAwake, zoom: Double = 1, mediaAccess: MediaAccess = .ask
     ) {
         self.id = id
         self.serviceID = serviceID
@@ -117,6 +132,7 @@ struct Account: Codable, Identifiable, Hashable {
         self.showBadge = showBadge
         self.sleepPolicy = sleepPolicy
         self.zoom = zoom
+        self.mediaAccess = mediaAccess
     }
 
     init(from decoder: Decoder) throws {
@@ -129,6 +145,7 @@ struct Account: Codable, Identifiable, Hashable {
         showBadge = try c.decodeIfPresent(Bool.self, forKey: .showBadge) ?? true
         sleepPolicy = try c.decodeIfPresent(SleepPolicy.self, forKey: .sleepPolicy) ?? .alwaysAwake
         zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
+        mediaAccess = try c.decodeIfPresent(MediaAccess.self, forKey: .mediaAccess) ?? .ask
     }
 
     var service: ServiceDefinition { ServiceCatalog.find(serviceID) }
@@ -162,6 +179,7 @@ struct AppSettings: Codable, Equatable {
     var dockBadge = true
     var sleepAfterMinutes = 30
     var inboxKeepDays = 30
+    var askDownloadLocation = false
 
     init() {}
 
@@ -173,6 +191,7 @@ struct AppSettings: Codable, Equatable {
         dockBadge = try c.decodeIfPresent(Bool.self, forKey: .dockBadge) ?? true
         sleepAfterMinutes = try c.decodeIfPresent(Int.self, forKey: .sleepAfterMinutes) ?? 30
         inboxKeepDays = try c.decodeIfPresent(Int.self, forKey: .inboxKeepDays) ?? 30
+        askDownloadLocation = try c.decodeIfPresent(Bool.self, forKey: .askDownloadLocation) ?? false
     }
 }
 
@@ -180,6 +199,8 @@ struct Profile: Codable {
     var accounts: [Account] = []
     var settings = AppSettings()
     var selectedID: UUID?
+    /// Data stores of deleted accounts that WebKit refused to remove while still in use.
+    var pendingStoreRemovals: [UUID] = []
 
     init() {}
 
@@ -188,6 +209,7 @@ struct Profile: Codable {
         accounts = try c.decodeIfPresent([Account].self, forKey: .accounts) ?? []
         settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
         selectedID = try c.decodeIfPresent(UUID.self, forKey: .selectedID)
+        pendingStoreRemovals = try c.decodeIfPresent([UUID].self, forKey: .pendingStoreRemovals) ?? []
     }
 }
 

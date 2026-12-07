@@ -1,0 +1,140 @@
+import WebKit
+import XCTest
+@testable import ChatDock
+
+/// Loads fixture pages into a real WKWebView with the same scripts the app injects.
+@MainActor
+final class ScriptsTests: XCTestCase {
+    private final class Recorder: NSObject, WKScriptMessageHandler {
+        var messages: [(handler: String, mainFrame: Bool, body: [String: Any])] = []
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            messages.append((message.name, message.frameInfo.isMainFrame, message.body as? [String: Any] ?? [:]))
+        }
+
+        func last(_ type: String) -> [String: Any]? {
+            messages.last { $0.body["type"] as? String == type }?.body
+        }
+    }
+
+    private func makeWebView(probe: UnreadProbe) -> (WKWebView, Recorder) {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let controller = config.userContentController
+        controller.addUserScript(WKUserScript(
+            source: Scripts.pageShim, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
+        ))
+        controller.addUserScript(WKUserScript(
+            source: Scripts.probe(probe), injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
+        let recorder = Recorder()
+        controller.add(recorder, contentWorld: .page, name: "chatdock")
+        controller.add(recorder, contentWorld: .defaultClient, name: "chatdockProbe")
+        return (WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config), recorder)
+    }
+
+    private func wait(timeout: TimeInterval = 10, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private func unread(_ recorder: Recorder) -> Int? {
+        (recorder.last("unread")?["count"] as? NSNumber)?.intValue
+    }
+
+    func testShimStartsHiddenAndForwardsNotifications() async throws {
+        let (webView, recorder) = makeWebView(probe: .title)
+        webView.loadHTMLString("<title>x</title><p>hi</p>", baseURL: URL(string: "https://chat.zalo.me/")!)
+        await wait { recorder.last("hello") != nil }
+        XCTAssertNotNil(recorder.last("hello"))
+
+        // Until the app says otherwise the account is treated as a background tab.
+        let hidden = try await webView.evaluateJavaScript("[document.hidden, document.visibilityState, Notification.permission].join()")
+        XCTAssertEqual(hidden as? String, "true,hidden,granted")
+        // Without a window WebKit itself reports "hidden", so check that switching fires the event.
+        let events = try await webView.evaluateJavaScript("""
+            window.__events = 0;
+            document.addEventListener('visibilitychange', () => window.__events++);
+            window.__chatdock.setActive(true); window.__chatdock.setActive(true); window.__chatdock.setActive(false);
+            [window.__events, document.visibilityState].join()
+            """)
+        XCTAssertEqual(events as? String, "2,hidden")
+
+        _ = try await webView.evaluateJavaScript("new Notification('Lan', { body: 'Chào bạn', tag: 't1' }); 0")
+        await wait { recorder.last("notify") != nil }
+        let notify = try XCTUnwrap(recorder.last("notify"))
+        XCTAssertEqual(notify["title"] as? String, "Lan")
+        XCTAssertEqual(notify["body"] as? String, "Chào bạn")
+        XCTAssertEqual(notify["tag"] as? String, "t1")
+        XCTAssertEqual(recorder.messages.last { $0.body["type"] as? String == "notify" }?.mainFrame, true)
+    }
+
+    /// The handler is reachable from iframes even without the shim, so the app must check the
+    /// frame (WebSession.trusts); here we confirm such messages really arrive marked as sub-frame.
+    func testIframeMessagesAreMarkedAsSubFrame() async throws {
+        let (webView, recorder) = makeWebView(probe: .title)
+        let html = """
+            <iframe srcdoc="<script>window.webkit.messageHandlers.chatdock.postMessage({type:'notify',title:'fake'})</script>"></iframe>
+            """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://chat.zalo.me/")!)
+        await wait { recorder.messages.contains { $0.body["title"] as? String == "fake" } }
+        let fake = try XCTUnwrap(recorder.messages.first { $0.body["title"] as? String == "fake" })
+        XCTAssertFalse(fake.mainFrame)
+    }
+
+    func testMessengerCountsUnreadConversationsNotTitle() async {
+        let (webView, recorder) = makeWebView(probe: .messenger)
+        let html = """
+            <title>(9) Facebook</title>
+            <div role="grid">
+              <div role="row"><a role="link" href="/messages/t/111/"><span>Lan</span></a><div aria-label="Unread message"></div></div>
+              <div role="row"><a role="link" href="/messages/t/222/" aria-label="Chưa đọc: Bình"><span>Bình</span></a></div>
+              <div role="row"><a role="link" href="/messages/t/222/"><span>Bình (dup)</span></a></div>
+              <div role="row"><a role="link" href="/messages/t/333/"><span>Đã đọc</span></a><div aria-label="Seen"></div></div>
+            </div>
+            """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://www.facebook.com/messages/")!)
+        await wait { self.unread(recorder) != nil }
+        XCTAssertEqual(unread(recorder), 2)
+    }
+
+    func testMessengerWithoutListReportsZeroOnFacebook() async {
+        let (webView, recorder) = makeWebView(probe: .messenger)
+        webView.loadHTMLString("<title>(4) Facebook</title>", baseURL: URL(string: "https://www.facebook.com/messages/")!)
+        await wait { self.unread(recorder) != nil }
+        XCTAssertEqual(unread(recorder), 0)
+    }
+
+    func testWhatsAppIgnoresMutedArchivedButCountsExpiredMutes() async throws {
+        let (webView, recorder) = makeWebView(probe: .whatsapp)
+        let now = Int(Date().timeIntervalSince1970)
+        let html = """
+            <title>WhatsApp</title>
+            <script>
+            const open = indexedDB.open('model-storage', 1);
+            open.onupgradeneeded = () => open.result.createObjectStore('chat', { keyPath: 'id' });
+            open.onsuccess = () => {
+              const store = open.result.transaction('chat', 'readwrite').objectStore('chat');
+              store.put({ id: 'a', unreadCount: 2, muteExpiration: 0 });
+              store.put({ id: 'b', unreadCount: 5, muteExpiration: \(now + 3600) });
+              store.put({ id: 'c', unreadCount: 7, muteExpiration: -1 });
+              store.put({ id: 'd', unreadCount: 3, muteExpiration: \(now - 3600) });
+              store.put({ id: 'e', unreadCount: 4, archive: true });
+              store.put({ id: 'f', unreadCount: 6, isAutoMuted: true });
+              store.put({ id: 'g', unreadCount: 0 });
+              open.result.close();
+            };
+            </script>
+            """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://web.whatsapp.com/")!)
+        await wait(timeout: 15) { self.unread(recorder) == 5 }
+        XCTAssertEqual(unread(recorder), 5)
+    }
+
+    func testTitleFallback() async {
+        let (webView, recorder) = makeWebView(probe: .title)
+        webView.loadHTMLString("<title>(12) Discord</title>", baseURL: URL(string: "https://discord.com/app")!)
+        await wait { self.unread(recorder) != nil }
+        XCTAssertEqual(unread(recorder), 12)
+    }
+}
