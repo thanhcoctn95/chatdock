@@ -66,6 +66,7 @@ final class WebSession: NSObject {
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.isInspectable = true
+        if account.service.keepsRenderingWhenCovered { Self.disableOcclusionDetection(webView) }
         webView.pageZoom = account.zoom
         webView.underPageBackgroundColor = .windowBackgroundColor
         webView.appearance = account.effectiveAppearance.nsAppearance
@@ -100,6 +101,15 @@ final class WebSession: NSObject {
     /// A sign-in or other popup window is open.
     var hasPopups: Bool { !popups.isEmpty }
 
+    /// WebKit SPI (macOS): treat the page as visible while its window is merely covered.
+    /// Minimised or closed windows still count as hidden.
+    private static func disableOcclusionDetection(_ webView: WKWebView) {
+        let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        guard webView.responds(to: selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(webView.method(for: selector), to: Setter.self)(webView, selector, false)
+    }
+
     private static func installScripts(in controller: WKUserContentController, for account: Account) {
         if let webRTC = Scripts.webRTC(account.webRTC) {
             controller.addUserScript(WKUserScript(
@@ -109,6 +119,21 @@ final class WebSession: NSObject {
         controller.addUserScript(WKUserScript(
             source: Scripts.muteAudio(account.muteAudio), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
         ))
+        if UserDefaults.standard.bool(forKey: "debugCaptureErrors") {
+            controller.addUserScript(WKUserScript(source: """
+                window.__errs = [];
+                addEventListener('error', (e) => __errs.push('E ' + (e.message || e.type) + ' @' + (e.filename || (e.target && (e.target.src || e.target.href)) || '') + ':' + (e.lineno || '')), true);
+                addEventListener('unhandledrejection', (e) => __errs.push('R ' + String(e.reason && (e.reason.stack || e.reason.message) || e.reason).slice(0, 300)));
+                const ce = console.error, cw = console.warn;
+                console.error = function (...a) { __errs.push('C ' + a.map(String).join(' ').slice(0, 300)); return ce.apply(this, a); };
+                console.warn = function (...a) { __errs.push('W ' + a.map(String).join(' ').slice(0, 200)); return cw.apply(this, a); };
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        }
+        if let clear = Scripts.clearStaleStorage(account.service.staleStorageKeys) {
+            controller.addUserScript(WKUserScript(
+                source: clear, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient
+            ))
+        }
         controller.addUserScript(WKUserScript(
             source: Scripts.pageShim, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
         ))

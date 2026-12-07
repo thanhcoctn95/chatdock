@@ -207,6 +207,21 @@ enum Scripts {
         return cleanupTemplate.replacingOccurrences(of: "__CHATDOCK_CLEANUP__", with: json)
     }
 
+    /// Document-start JS that drops leftover localStorage keys. Skipped in popups (window.opener),
+    /// which share the account's storage with the live main page and must not touch its keys.
+    static func clearStaleStorage(_ keys: [String]) -> String? {
+        guard !keys.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: keys),
+              let json = String(data: data, encoding: .utf8)
+        else { return nil }
+        return """
+        (() => {
+          if (window.opener) return;
+          try { for (const key of \(json)) localStorage.removeItem(key); } catch (_) {}
+        })()
+        """
+    }
+
     /// JS that clicks the first visible element matching an auto-click rule.
     /// Run by the app (isolated world) after the page reports a match; returns Bool.
     static func autoClickJS(_ rules: [TextClickRule]) -> String? {

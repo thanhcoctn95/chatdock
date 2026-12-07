@@ -48,6 +48,14 @@ final class ScriptsTests: XCTestCase {
         windows.removeAll()
     }
 
+    private func waitForPage(_ webView: WKWebView, _ expression: String, timeout: TimeInterval = 10) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if (try? await webView.evaluateJavaScript(expression, in: nil, contentWorld: .page) as? Bool) == true { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     private func wait(timeout: TimeInterval = 10, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
@@ -96,9 +104,38 @@ final class ScriptsTests: XCTestCase {
         XCTAssertEqual(other, 0, "other buttons are left alone")
 
         // Once the dialog is gone there is nothing to click.
-        try await webView.evaluateJavaScript("document.querySelector('button').remove()", in: nil, contentWorld: .page)
+        _ = try await webView.evaluateJavaScript("document.querySelector('button').remove()", in: nil, contentWorld: .page)
         let again = try await webView.evaluateJavaScript(clickJS, in: nil, contentWorld: .defaultClient) as? Bool
         XCTAssertEqual(again, false)
+    }
+
+    func testStaleStorageKeysAreClearedBeforePageScripts() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let clear = try XCTUnwrap(Scripts.clearStaleStorage(["sh_singleton_web_app"]))
+        config.userContentController.addUserScript(WKUserScript(
+            source: clear, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient
+        ))
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: config)
+        let page = """
+            <script>
+            window.__seen = localStorage.getItem('sh_singleton_web_app');
+            window.__kept = localStorage.getItem('other');
+            localStorage.setItem('sh_singleton_web_app', 'lock-from-this-page');
+            localStorage.setItem('other', 'keep');
+            </script>
+            """
+        let base = URL(string: "https://chat.zalo.me/")
+        webView.loadHTMLString(page, baseURL: base)
+        await waitForPage(webView, "window.__seen === null")
+
+        // A second load (reload, relaunch) must not see the lock the previous page left behind.
+        webView.loadHTMLString(page + "<script>window.__second = 1</script>", baseURL: base)
+        await waitForPage(webView, "window.__second === 1")
+        let seen = try await webView.evaluateJavaScript("String(window.__seen)", in: nil, contentWorld: .page) as? String
+        let kept = try await webView.evaluateJavaScript("String(window.__kept)", in: nil, contentWorld: .page) as? String
+        XCTAssertEqual(seen, "null", "the leftover lock is gone before the page reads it")
+        XCTAssertEqual(kept, "keep", "other keys are untouched")
     }
 
     func testShimStartsHiddenAndForwardsNotifications() async throws {

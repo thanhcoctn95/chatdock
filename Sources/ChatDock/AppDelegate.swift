@@ -91,12 +91,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [model] in model.showingDownloads = true }
         case "eval":
             let js = UserDefaults.standard.string(forKey: "debugEval") ?? ""
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [model] in
+            let requested = UserDefaults.standard.double(forKey: "debugEvalDelay")
+            let delay = requested > 0 ? requested : 8
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [model] in
                 Task {
+                    // The script is an async function body run in the page world (`return`/`await` allowed).
+                    let service = UserDefaults.standard.string(forKey: "debugEvalService")
                     var lines: [String] = []
-                    for account in model.accounts {
+                    for account in model.accounts where service == nil || account.service.id == service {
                         guard let session = model.session(for: account.id) else { continue }
-                        let result = try? await session.webView.evaluateJavaScript(js, in: nil, contentWorld: .defaultClient)
+                        let result: Any?
+                        do { result = try await session.webView.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .page) }
+                        catch { result = "error: \(error.localizedDescription)" }
                         lines.append("== \(account.name): \(result ?? "nil")")
                     }
                     try? lines.joined(separator: "\n").write(toFile: "/tmp/chatdock-debugrun.txt", atomically: true, encoding: .utf8)

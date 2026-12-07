@@ -49,6 +49,14 @@ struct ServiceDefinition: Identifiable, Hashable {
     var css = ""
     var hideByText: [TextHideRule] = []
     var autoClick: [TextClickRule] = []
+    /// localStorage keys removed before the page's own scripts run. Each account has exactly one
+    /// tab of the site, so any value already there was left behind by a page that died without
+    /// cleaning up (e.g. Zalo's single-tab lock, which otherwise locks a hidden page forever).
+    var staleStorageKeys: [String] = []
+    /// Keep animation frames running while the ChatDock window is covered by other windows.
+    /// WebKit pauses them for occluded windows, and Zalo never gets past its loading screen
+    /// without them (it also reloads itself when idle, so it would sit there until opened).
+    var keepsRenderingWhenCovered = false
 
     var colors: [Color] { gradient.map(Color.init(hex:)) }
     var isCustom: Bool { id == ServiceCatalog.customID }
@@ -82,7 +90,9 @@ enum ServiceCatalog {
             keywords: "nhan tin chat",
             css: ".web-change-device-banner { display: none !important; }",
             hideByText: [TextHideRule(selector: ".system-banner__container", pattern: "Zalo PC|Zalo for desktop|Zalo cho máy tính")],
-            autoClick: [TextClickRule(selector: ".z--btn--v2, button", pattern: "^\\s*kích hoạt\\s*$")]
+            autoClick: [TextClickRule(selector: ".z--btn--v2, button", pattern: "^\\s*kích hoạt\\s*$")],
+            staleStorageKeys: ["sh_singleton_web_app"],
+            keepsRenderingWhenCovered: true
         ),
         ServiceDefinition(
             id: "messenger", name: "Messenger", subtitle: "facebook.com/messages",
@@ -135,7 +145,9 @@ enum ServiceCatalog {
             id: "zalo-oa", name: "Zalo OA", subtitle: "oa.zalo.me", url: "https://oa.zalo.me/manage/oa",
             glyph: "OA", gradient: [0x2A5BD7, 0x1A44B8], domains: zalo, group: .selling, experimental: true,
             keywords: "official account ban hang",
-            autoClick: [TextClickRule(selector: ".z--btn--v2, button", pattern: "^\\s*kích hoạt\\s*$")]
+            autoClick: [TextClickRule(selector: ".z--btn--v2, button", pattern: "^\\s*kích hoạt\\s*$")],
+            staleStorageKeys: ["sh_singleton_web_app"],
+            keepsRenderingWhenCovered: true
         ),
         ServiceDefinition(
             id: "lazada-seller", name: "Lazada Seller Center", subtitle: "sellercenter.lazada.vn",
