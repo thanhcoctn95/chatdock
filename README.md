@@ -1,7 +1,8 @@
 # ChatDock
 
-App macOS (SwiftUI + WKWebView) gom Zalo, Messenger, Telegram, WhatsApp, Instagram, Discord
-và trang tuỳ chỉnh vào một cửa sổ. Mỗi tài khoản có kho cookie riêng
+App macOS (SwiftUI + WKWebView) gom Zalo, Messenger, Telegram, WhatsApp, Instagram, Discord,
+các kênh bán hàng (Shopee, TikTok Shop, Lazada, Zalo OA, Pancake, Meta Business Suite), công cụ
+làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã hội và trang tuỳ chỉnh vào một cửa sổ. Mỗi tài khoản có kho cookie riêng
 (`WKWebsiteDataStore(forIdentifier:)`), nên có thể đăng nhập nhiều tài khoản của cùng một dịch vụ.
 
 ## Tính năng
@@ -33,6 +34,9 @@ Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.
 - App chỉ nhận tin từ khung chính của chính dịch vụ đó; iframe quảng cáo, khung nhúng và cửa sổ
   bật lên không thể tạo thông báo giả hay đổi số chưa đọc. Trang không tự mở cửa sổ hay ứng dụng
   khác nếu người dùng không bấm.
+- `ServiceDefinition.css` / `hideByText` dọn giao diện từng dịch vụ (ví dụ ẩn dải "Tải Zalo PC").
+- Icon dịch vụ nằm trong `Resources/ServiceIcons`, tải bằng `scripts/fetch-icons.py` từ chính trang
+  của dịch vụ. Dịch vụ gắn nhãn "Thử nghiệm" chưa được kiểm chứng đếm tin với tài khoản thật.
 - Nếu Zalo, Messenger… đổi giao diện khiến số chưa đọc sai, hãy sửa selector trong `Scripts.swift`.
 
 ## Dữ liệu

@@ -49,6 +49,11 @@ final class WebSession: NSObject {
             source: Scripts.probe(account.service.probe), injectionTime: .atDocumentEnd,
             forMainFrameOnly: true, in: .defaultClient
         ))
+        if let cleanup = Scripts.cleanup(css: account.service.css, hideByText: account.service.hideByText) {
+            controller.addUserScript(WKUserScript(
+                source: cleanup, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+            ))
+        }
 
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
@@ -248,7 +253,8 @@ extension WebSession: WKNavigationDelegate {
             return .cancel
         }
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-        if mainFrame, clicked, Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
+        if mainFrame, clicked, !ServiceCatalog.isSignInPage(url),
+           Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
             Self.openExternally(url)
             return .cancel
         }
@@ -314,7 +320,7 @@ extension WebSession: WKUIDelegate {
         if let url = navigationAction.request.url {
             if Self.isBlockedScheme(url) { return nil }
             if Self.isWebScheme(url) {
-                if Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
+                if !ServiceCatalog.isSignInPage(url), Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
                     Self.openExternally(url)
                     return nil
                 }
@@ -484,7 +490,8 @@ final class PopupWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationD
             if !shown { close() }
             return .cancel
         }
-        if WebSession.unwrapRedirect(url) != nil || (!shown && !url.belongs(to: domains)) {
+        if WebSession.unwrapRedirect(url) != nil
+            || (!shown && !url.belongs(to: domains) && !ServiceCatalog.isSignInPage(url)) {
             WebSession.openExternally(url)
             if !shown { close() }
             return .cancel

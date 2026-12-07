@@ -176,6 +176,61 @@ enum Scripts {
     })();
     """#
 
+    /// Per-service cosmetic fixes (e.g. Zalo's "download Zalo PC" banners). Runs in the isolated
+    /// world; the DOM is shared so styles still apply. Returns nil when there is nothing to do.
+    static func cleanup(css: String, hideByText rules: [TextHideRule]) -> String? {
+        guard !css.isEmpty || !rules.isEmpty else { return nil }
+        let payload: [String: Any] = [
+            "css": css,
+            "rules": rules.map { ["selector": $0.selector, "pattern": $0.pattern] },
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8)
+        else { return nil }
+        return cleanupTemplate.replacingOccurrences(of: "__CHATDOCK_CLEANUP__", with: json)
+    }
+
+    private static let cleanupTemplate = #"""
+    (() => {
+      'use strict';
+      if (window.__chatdockCleanup) return;
+      window.__chatdockCleanup = true;
+      const config = __CHATDOCK_CLEANUP__;
+      if (config.css) {
+        const style = document.createElement('style');
+        style.dataset.chatdock = 'cleanup';
+        style.textContent = config.css;
+        (document.head || document.documentElement).appendChild(style);
+      }
+      const rules = config.rules.map((rule) => ({ selector: rule.selector, pattern: new RegExp(rule.pattern, 'i') }));
+      if (!rules.length) return;
+      let queued = false;
+      const sweep = () => {
+        queued = false;
+        for (const rule of rules) {
+          document.querySelectorAll(rule.selector).forEach((element) => {
+            const hide = rule.pattern.test(element.textContent || '');
+            if (hide && element.style.display !== 'none') {
+              element.dataset.chatdockHidden = '1';
+              element.style.setProperty('display', 'none', 'important');
+            } else if (!hide && element.dataset.chatdockHidden) {
+              delete element.dataset.chatdockHidden;
+              element.style.removeProperty('display');
+            }
+          });
+        }
+      };
+      const start = () => {
+        new MutationObserver(() => {
+          // Not requestAnimationFrame: it never fires while the account is off screen.
+          if (!queued) { queued = true; setTimeout(sweep, 60); }
+        }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+        sweep();
+      };
+      if (document.documentElement) start(); else document.addEventListener('DOMContentLoaded', start);
+    })();
+    """#
+
     /// Runs in an isolated content world (the page cannot see or tamper with it) and reports
     /// the unread count. Selector strategies adapted from ferdium-recipes (MIT).
     static func probe(_ probe: UnreadProbe) -> String {

@@ -9,14 +9,50 @@ struct AccountTile: View {
     }
 }
 
+/// Logos bundled in Resources/ServiceIcons (fetched by scripts/fetch-icons.py).
+enum ServiceIcons {
+    @MainActor private static var cache: [String: NSImage?] = [:]
+
+    @MainActor static func image(for id: String) -> NSImage? {
+        if let hit = cache[id] { return hit }
+        let image = Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "ServiceIcons")
+            .flatMap(NSImage.init(contentsOf:))
+        cache[id] = image
+        return image
+    }
+}
+
 struct ServiceTile: View {
     let service: ServiceDefinition
     var glyph: String? = nil
     var size: CGFloat = 44
 
     var body: some View {
+        if !service.isCustom, let logo = ServiceIcons.image(for: service.id) {
+            logoTile(logo)
+        } else {
+            drawnTile
+        }
+    }
+
+    private func logoTile(_ logo: NSImage) -> some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+        return ZStack {
+            if service.iconPlate {
+                shape.fill(.white)
+                Image(nsImage: logo).resizable().interpolation(.high).scaledToFit().padding(size * 0.14)
+            } else {
+                Image(nsImage: logo).resizable().interpolation(.high).scaledToFit()
+                    .clipShape(shape)
+            }
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+    }
+
+    private var drawnTile: some View {
         let text = glyph ?? service.glyph
-        ZStack {
+        return ZStack {
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                 .fill(LinearGradient(colors: service.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)

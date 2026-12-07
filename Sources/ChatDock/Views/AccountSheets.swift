@@ -3,75 +3,238 @@ import SwiftUI
 struct AddAccountView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var serviceID = "zalo"
+    @State private var query = ""
+    @State private var serviceID: String?
+    @State private var step = Step.pick
     @State private var name = ""
     @State private var url = ""
     @State private var sleepPolicy: SleepPolicy = .alwaysAwake
+    @FocusState private var searchFocused: Bool
 
-    private var service: ServiceDefinition { ServiceCatalog.find(serviceID) }
+    private enum Step { case pick, details }
+
+    private var service: ServiceDefinition? { serviceID.map(ServiceCatalog.find) }
     private var normalizedURL: String? { AddAccountView.normalize(url) }
+    private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 10), count: 3) }
+
+    private var sections: [(group: ServiceGroup, services: [ServiceDefinition])] {
+        ServiceGroup.allCases.compactMap { group in
+            let items = ServiceCatalog.all.filter { $0.group == group && $0.matches(query) }
+            return items.isEmpty ? nil : (group, items)
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Thêm tài khoản").font(.title2.weight(.semibold))
+        Group {
+            switch step {
+            case .pick: picker
+            case .details: details
+            }
+        }
+        .padding(24)
+        .frame(width: 720)
+    }
 
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                ForEach(ServiceCatalog.all) { item in
-                    Button {
-                        serviceID = item.id
-                    } label: {
-                        VStack(spacing: 6) {
-                            ServiceTile(service: item, size: 40)
-                            Text(item.name).font(.callout.weight(.medium)).lineLimit(1)
-                            Text(item.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+    // MARK: Step 1
+
+    private var picker: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Thêm dịch vụ").font(.title2.weight(.semibold))
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Tìm dịch vụ", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onSubmit(continueFromSearch)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.title3)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.secondary.opacity(0.12)))
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(sections, id: \.group) { section in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(section.group.title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            LazyVGrid(columns: columns, spacing: 10) {
+                                ForEach(section.services) { item in serviceCard(item) }
+                            }
                         }
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(serviceID == item.id ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.06))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(serviceID == item.id ? Color.accentColor : .clear, lineWidth: 2)
-                        )
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    if sections.isEmpty {
+                        VStack(spacing: 6) {
+                            Text("Không thấy “\(query)”").font(.headline)
+                            Text("Bạn vẫn có thể thêm bất kỳ trang nào có bản web bằng địa chỉ của nó.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 40)
+                    }
                 }
+                .padding(.vertical, 2)
             }
+            .frame(height: 400)
 
-            Form {
-                TextField("Tên hiển thị", text: $name, prompt: Text(model.defaultName(for: service)))
-                if service.isCustom {
-                    TextField("Địa chỉ trang web", text: $url, prompt: Text("https://example.com"))
+            Button(action: addByAddress) {
+                HStack(spacing: 14) {
+                    Image(systemName: "globe").font(.title2).frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Thêm bằng địa chỉ web…").font(.body.weight(.medium))
+                        Text("Bất kỳ trang nào có bản web").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
                 }
-                Picker("Chế độ chạy", selection: $sleepPolicy) {
-                    ForEach(SleepPolicy.allCases) { Text($0.label).tag($0) }
-                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.18)))
+                .contentShape(Rectangle())
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(height: service.isCustom ? 160 : 120)
-
-            Text("Mỗi tài khoản có kho cookie và dữ liệu đăng nhập riêng, nên có thể thêm nhiều tài khoản của cùng một dịch vụ.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            .buttonStyle(.plain)
 
             HStack {
                 Spacer()
                 Button("Huỷ") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Thêm") {
-                    model.addAccount(serviceID: serviceID, name: name, customURL: normalizedURL, sleepPolicy: sleepPolicy)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(service.isCustom && normalizedURL == nil)
+                Button("Tiếp tục") { goToDetails() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(serviceID == nil)
             }
         }
-        .padding(24)
-        .frame(width: 600)
+        .onAppear { searchFocused = true }
+    }
+
+    private func serviceCard(_ item: ServiceDefinition) -> some View {
+        let selected = serviceID == item.id
+        return HStack(spacing: 12) {
+            ServiceTile(service: item, size: 34)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).font(.body.weight(.medium)).lineLimit(1)
+                if item.experimental {
+                    Text("Thử nghiệm").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 56)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { serviceID = item.id; goToDetails() }
+        .onTapGesture { serviceID = item.id }
+        .help(item.experimental
+              ? "\(item.subtitle) · Thử nghiệm: đếm tin chưa đọc và thông báo chưa được kiểm chứng kỹ"
+              : item.subtitle)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(item.name)
+    }
+
+    /// Enter in the search box: one match continues with it; a web address adds a custom page.
+    private func continueFromSearch() {
+        let matches = sections.flatMap(\.services)
+        if matches.count == 1 {
+            serviceID = matches[0].id
+            goToDetails()
+        } else if let selected = serviceID, matches.contains(where: { $0.id == selected }) {
+            goToDetails()
+        } else if query.contains("."), AddAccountView.normalize(query) != nil {
+            addByAddress()
+        }
+    }
+
+    private func addByAddress() {
+        if url.isEmpty, query.contains("."), AddAccountView.normalize(query) != nil { url = query }
+        serviceID = ServiceCatalog.customID
+        goToDetails()
+    }
+
+    private func goToDetails() {
+        guard serviceID != nil else { return }
+        step = .details
+    }
+
+    // MARK: Step 2
+
+    @ViewBuilder
+    private var details: some View {
+        if let service {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    ServiceTile(service: service, glyph: service.isCustom ? customGlyph : nil, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(service.isCustom ? "Thêm trang web" : service.name).font(.title2.weight(.semibold))
+                        Text(service.isCustom ? "Bất kỳ trang nào có bản web" : service.subtitle)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Form {
+                    if service.isCustom {
+                        TextField("Địa chỉ trang web", text: $url, prompt: Text("https://example.com"))
+                    }
+                    TextField("Tên hiển thị", text: $name, prompt: Text(placeholderName(for: service)))
+                    Picker("Chế độ chạy", selection: $sleepPolicy) {
+                        ForEach(SleepPolicy.allCases) { Text($0.label).tag($0) }
+                    }
+                }
+                .formStyle(.grouped)
+                .scrollDisabled(true)
+                .frame(height: service.isCustom ? 170 : 130)
+
+                if service.experimental {
+                    Label("Dịch vụ thử nghiệm: trang chạy bình thường, nhưng số tin chưa đọc và thông báo có thể chưa chính xác.",
+                          systemImage: "flask")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Mỗi tài khoản có kho cookie và dữ liệu đăng nhập riêng, nên có thể thêm nhiều tài khoản của cùng một dịch vụ.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Button("Quay lại") { step = .pick }
+                    Spacer()
+                    Button("Huỷ") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Thêm") {
+                        model.addAccount(serviceID: service.id, name: name, customURL: normalizedURL, sleepPolicy: sleepPolicy)
+                        dismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(service.isCustom && normalizedURL == nil)
+                }
+            }
+        }
+    }
+
+    private var customGlyph: String {
+        let host = normalizedURL.flatMap { URL(string: $0)?.host } ?? ""
+        let base = name.isEmpty ? host.replacingOccurrences(of: "www.", with: "") : name
+        return base.first.map { String($0).uppercased() } ?? ""
+    }
+
+    private func placeholderName(for service: ServiceDefinition) -> String {
+        if service.isCustom, let host = normalizedURL.flatMap({ URL(string: $0)?.host }) {
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        return model.defaultName(for: service)
     }
 
     static func normalize(_ raw: String) -> String? {

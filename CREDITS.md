@@ -28,3 +28,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Biểu tượng dịch vụ
+
+Logo trong `Resources/ServiceIcons` là nhãn hiệu của các công ty sở hữu (Zalo/VNG, Meta, Discord,
+Telegram, Shopee, TikTok, Lazada, Pancake, Google, Slack/Salesforce, Microsoft, Lark/ByteDance,
+LinkedIn, X Corp…). Chúng được lấy từ favicon/biểu tượng web chính thức của từng dịch vụ và chỉ dùng
+để nhận diện dịch vụ, không ngụ ý được các công ty này bảo trợ.

@@ -55,6 +55,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.bootstrap()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        openPanelFromLaunchArgument()
+    }
+
+    /// `open ChatDock.app --args -debugOpen add-service|settings|inbox` for screenshots and QA.
+    private func openPanelFromLaunchArgument() {
+        switch UserDefaults.standard.string(forKey: "debugOpen") {
+        case "add-service": model.showingAddAccount = true
+        case "settings": model.panel = .settings
+        case "inbox": model.panel = .inbox
+        default: break
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

@@ -5,78 +5,234 @@ enum UnreadProbe: String {
     case zalo, messenger, telegram, whatsapp, title
 }
 
+enum ServiceGroup: String, CaseIterable, Identifiable {
+    case popular, selling, work, social
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .popular: "Phổ biến"
+        case .selling: "Bán hàng"
+        case .work: "Công việc"
+        case .social: "Mạng xã hội"
+        }
+    }
+}
+
+/// Hides elements matching `selector` whose text matches `pattern` (case-insensitive regex).
+struct TextHideRule: Hashable {
+    let selector: String
+    let pattern: String
+}
+
 struct ServiceDefinition: Identifiable, Hashable {
     let id: String
     let name: String
     let subtitle: String
     let url: String
-    let glyph: String
-    let symbol: String?
+    var glyph = ""
+    var symbol: String?
     let gradient: [UInt32]
     let domains: [String]
-    let probe: UnreadProbe
+    var probe: UnreadProbe = .title
+    var group: ServiceGroup?
+    /// Unread counting and notifications have not been verified with a real account yet.
+    var experimental = false
+    /// Logo has transparent edges, so it is drawn on a white rounded plate.
+    var iconPlate = false
+    var keywords = ""
+    var css = ""
+    var hideByText: [TextHideRule] = []
 
     var colors: [Color] { gradient.map(Color.init(hex:)) }
     var isCustom: Bool { id == ServiceCatalog.customID }
+
+    func matches(_ query: String) -> Bool {
+        let needle = InboxStore.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !needle.isEmpty else { return true }
+        let haystack = InboxStore.fold([name, subtitle, keywords, group?.title ?? ""].joined(separator: " "))
+        return needle.split(separator: " ").allSatisfy { haystack.contains($0) }
+    }
 }
 
 enum ServiceCatalog {
     static let customID = "custom"
 
+    private static let google = ["google.com", "gstatic.com", "googleusercontent.com", "googleapis.com", "google.com.vn"]
+    private static let meta = ["facebook.com", "fbcdn.net", "fbsbx.com", "facebook.net", "messenger.com"]
+    private static let microsoft = [
+        "microsoft.com", "microsoftonline.com", "live.com", "office.com", "office.net", "office365.com",
+        "outlook.com", "cloud.microsoft", "msauth.net", "msftauth.net", "skype.com", "sharepoint.com",
+        "static.microsoft", "microsoft365.com",
+    ]
+    private static let tiktok = ["tiktok.com", "tiktokcdn.com", "tiktokv.com", "ttwstatic.com", "byteoversea.com", "ibytedtos.com", "oecstatic.com"]
+    private static let zalo = ["zalo.me", "zaloapp.com", "zadn.vn", "zdn.vn", "zaloweb.me"]
+
     static let all: [ServiceDefinition] = [
+        // Popular
         ServiceDefinition(
-            id: "zalo", name: "Zalo", subtitle: "chat.zalo.me",
-            url: "https://chat.zalo.me/", glyph: "Zalo", symbol: nil,
-            gradient: [0x0A8CFF, 0x0061E0],
-            domains: ["zalo.me", "zaloapp.com", "zadn.vn", "zdn.vn", "zaloweb.me"],
-            probe: .zalo
+            id: "zalo", name: "Zalo", subtitle: "chat.zalo.me", url: "https://chat.zalo.me/", glyph: "Zalo",
+            gradient: [0x0A8CFF, 0x0061E0], domains: zalo, probe: .zalo, group: .popular,
+            keywords: "nhan tin chat",
+            css: ".web-change-device-banner { display: none !important; }",
+            hideByText: [TextHideRule(selector: ".system-banner__container", pattern: "Zalo PC|Zalo for desktop|Zalo cho máy tính")]
         ),
         ServiceDefinition(
             id: "messenger", name: "Messenger", subtitle: "facebook.com/messages",
-            url: "https://www.facebook.com/messages/", glyph: "", symbol: "bubble.left.fill",
-            gradient: [0x00B2FF, 0x9B36FF],
-            domains: ["facebook.com", "messenger.com", "fbcdn.net", "fbsbx.com", "facebook.net"],
-            probe: .messenger
-        ),
-        ServiceDefinition(
-            id: "telegram", name: "Telegram", subtitle: "web.telegram.org",
-            url: "https://web.telegram.org/a/", glyph: "", symbol: "paperplane.fill",
-            gradient: [0x37BBFE, 0x007DBB],
-            domains: ["telegram.org", "t.me"],
-            probe: .telegram
-        ),
-        ServiceDefinition(
-            id: "whatsapp", name: "WhatsApp", subtitle: "web.whatsapp.com",
-            url: "https://web.whatsapp.com/", glyph: "", symbol: "phone.bubble.fill",
-            gradient: [0x5FFC7B, 0x1EA951],
-            domains: ["whatsapp.com", "whatsapp.net"],
-            probe: .whatsapp
+            url: "https://www.facebook.com/messages/", symbol: "bubble.left.fill",
+            gradient: [0x00B2FF, 0x9B36FF], domains: meta, probe: .messenger, group: .popular,
+            keywords: "facebook fb mess"
         ),
         ServiceDefinition(
             id: "instagram", name: "Instagram", subtitle: "Tin nhắn Instagram",
-            url: "https://www.instagram.com/direct/inbox/", glyph: "", symbol: "camera.fill",
-            gradient: [0xFEDA75, 0xD62976, 0x4F5BD5],
-            domains: ["instagram.com", "cdninstagram.com", "facebook.com"],
-            probe: .title
+            url: "https://www.instagram.com/direct/inbox/", symbol: "camera.fill",
+            gradient: [0xFEDA75, 0xD62976, 0x4F5BD5], domains: ["instagram.com", "cdninstagram.com"] + meta,
+            group: .popular, keywords: "ig insta direct"
         ),
         ServiceDefinition(
-            id: "discord", name: "Discord", subtitle: "discord.com",
-            url: "https://discord.com/app", glyph: "", symbol: "gamecontroller.fill",
-            gradient: [0x7983F5, 0x4752C4],
-            domains: ["discord.com", "discord.gg", "discordapp.com", "discordapp.net"],
-            probe: .title
+            id: "discord", name: "Discord", subtitle: "discord.com", url: "https://discord.com/app",
+            symbol: "gamecontroller.fill", gradient: [0x7983F5, 0x4752C4],
+            domains: ["discord.com", "discord.gg", "discordapp.com", "discordapp.net"], group: .popular
         ),
         ServiceDefinition(
-            id: customID, name: "Trang tuỳ chỉnh", subtitle: "Bất kỳ trang web nào",
-            url: "", glyph: "", symbol: "globe",
-            gradient: [0x8E8E93, 0x48484A],
-            domains: [],
-            probe: .title
+            id: "whatsapp", name: "WhatsApp", subtitle: "web.whatsapp.com", url: "https://web.whatsapp.com/",
+            symbol: "phone.bubble.fill", gradient: [0x5FFC7B, 0x1EA951],
+            domains: ["whatsapp.com", "whatsapp.net"], probe: .whatsapp, group: .popular, iconPlate: true
+        ),
+        ServiceDefinition(
+            id: "telegram", name: "Telegram", subtitle: "web.telegram.org", url: "https://web.telegram.org/a/",
+            symbol: "paperplane.fill", gradient: [0x37BBFE, 0x007DBB],
+            domains: ["telegram.org", "t.me"], probe: .telegram, group: .popular
+        ),
+
+        // Selling
+        ServiceDefinition(
+            id: "shopee-seller", name: "Shopee Seller Centre", subtitle: "banhang.shopee.vn",
+            url: "https://banhang.shopee.vn/", glyph: "S", gradient: [0xF6582E, 0xEE4D2D],
+            domains: ["shopee.vn", "shopee.com", "shopeemobile.com", "susercontent.com", "shopee.io"],
+            group: .selling, experimental: true, iconPlate: true, keywords: "ban hang kenh nguoi ban"
+        ),
+        ServiceDefinition(
+            id: "tiktok-shop", name: "TikTok Shop", subtitle: "seller-vn.tiktok.com",
+            url: "https://seller-vn.tiktok.com/", symbol: "bag.fill", gradient: [0x2B2B2B, 0x000000],
+            domains: tiktok + ["tiktokshop.com", "tiktokglobalshop.com"], group: .selling, experimental: true,
+            keywords: "ban hang seller center"
+        ),
+        ServiceDefinition(
+            id: "meta-business", name: "Meta Business Suite", subtitle: "business.facebook.com",
+            url: "https://business.facebook.com/latest/inbox/", symbol: "infinity", gradient: [0x0081FB, 0x0064E0],
+            domains: meta + ["instagram.com", "cdninstagram.com"], group: .selling, experimental: true,
+            iconPlate: true, keywords: "facebook page fanpage hop thu ban hang"
+        ),
+        ServiceDefinition(
+            id: "zalo-oa", name: "Zalo OA", subtitle: "oa.zalo.me", url: "https://oa.zalo.me/manage/oa",
+            glyph: "OA", gradient: [0x2A5BD7, 0x1A44B8], domains: zalo, group: .selling, experimental: true,
+            keywords: "official account ban hang"
+        ),
+        ServiceDefinition(
+            id: "lazada-seller", name: "Lazada Seller Center", subtitle: "sellercenter.lazada.vn",
+            url: "https://sellercenter.lazada.vn/", glyph: "Laz", gradient: [0xF5317F, 0x1A1CE8],
+            domains: ["lazada.vn", "lazada.com", "alicdn.com", "lazcdn.com", "slatic.net", "alibaba.com"],
+            group: .selling, experimental: true, keywords: "ban hang"
+        ),
+        ServiceDefinition(
+            id: "pancake", name: "Pancake", subtitle: "pancake.vn", url: "https://pancake.vn/", glyph: "P",
+            gradient: [0x3D7CF4, 0x1F5FE0], domains: ["pancake.vn", "pages.fm", "pancake.biz"],
+            group: .selling, experimental: true, keywords: "pos quan ly page ban hang"
+        ),
+
+        // Work
+        ServiceDefinition(
+            id: "gmail", name: "Gmail", subtitle: "mail.google.com", url: "https://mail.google.com/mail/",
+            symbol: "envelope.fill", gradient: [0xEA4335, 0xC5221F], domains: google, group: .work,
+            experimental: true, iconPlate: true, keywords: "email thu google"
+        ),
+        ServiceDefinition(
+            id: "slack", name: "Slack", subtitle: "app.slack.com", url: "https://app.slack.com/client",
+            symbol: "number", gradient: [0x611F69, 0x4A154B],
+            domains: ["slack.com", "slack-edge.com", "slack-imgs.com", "slackb.com"], group: .work,
+            experimental: true, iconPlate: true
+        ),
+        ServiceDefinition(
+            id: "teams", name: "Microsoft Teams", subtitle: "teams.microsoft.com", url: "https://teams.microsoft.com/v2/",
+            symbol: "person.3.fill", gradient: [0x7B83EB, 0x4B53BC], domains: microsoft, group: .work,
+            experimental: true, keywords: "ms hop hoc"
+        ),
+        ServiceDefinition(
+            id: "lark", name: "Lark", subtitle: "larksuite.com", url: "https://www.larksuite.com/messenger/",
+            symbol: "bird.fill", gradient: [0x3370FF, 0x00D6B9],
+            domains: ["larksuite.com", "larksuitecdn.com", "larkoffice.com", "feishu.cn", "larksuite-boe.com"],
+            group: .work, experimental: true, keywords: "feishu"
+        ),
+        ServiceDefinition(
+            id: "outlook", name: "Outlook", subtitle: "outlook.live.com", url: "https://outlook.live.com/mail/",
+            symbol: "envelope.fill", gradient: [0x28A8EA, 0x0364B8], domains: microsoft, group: .work,
+            experimental: true, keywords: "email hotmail microsoft"
+        ),
+        ServiceDefinition(
+            id: "google-calendar", name: "Google Calendar", subtitle: "calendar.google.com",
+            url: "https://calendar.google.com/", symbol: "calendar", gradient: [0x4285F4, 0x1967D2],
+            domains: google, group: .work, experimental: true, iconPlate: true, keywords: "lich"
+        ),
+
+        // Social
+        ServiceDefinition(
+            id: "facebook", name: "Facebook", subtitle: "facebook.com", url: "https://www.facebook.com/",
+            glyph: "f", gradient: [0x1877F2, 0x0866FF], domains: meta, group: .social, keywords: "fb"
+        ),
+        ServiceDefinition(
+            id: "linkedin", name: "LinkedIn", subtitle: "linkedin.com", url: "https://www.linkedin.com/messaging/",
+            glyph: "in", gradient: [0x0A66C2, 0x004182], domains: ["linkedin.com", "licdn.com"],
+            group: .social, experimental: true
+        ),
+        ServiceDefinition(
+            id: "threads", name: "Threads", subtitle: "threads.com", url: "https://www.threads.com/",
+            glyph: "@", gradient: [0x2B2B2B, 0x000000],
+            domains: ["threads.com", "threads.net", "instagram.com", "cdninstagram.com"] + meta,
+            group: .social, experimental: true
+        ),
+        ServiceDefinition(
+            id: "x", name: "X (Twitter)", subtitle: "x.com", url: "https://x.com/messages", glyph: "X",
+            gradient: [0x2B2B2B, 0x000000], domains: ["x.com", "twitter.com", "twimg.com"],
+            group: .social, experimental: true, keywords: "twitter"
+        ),
+        ServiceDefinition(
+            id: "youtube", name: "YouTube", subtitle: "youtube.com", url: "https://www.youtube.com/",
+            symbol: "play.rectangle.fill", gradient: [0xFF3D3D, 0xE00000],
+            domains: ["youtube.com", "ytimg.com", "ggpht.com", "googlevideo.com", "youtu.be"] + google,
+            group: .social, experimental: true
+        ),
+        ServiceDefinition(
+            id: "tiktok", name: "TikTok", subtitle: "tiktok.com", url: "https://www.tiktok.com/messages",
+            symbol: "music.note", gradient: [0x2B2B2B, 0x000000], domains: tiktok,
+            group: .social, experimental: true
+        ),
+
+        ServiceDefinition(
+            id: customID, name: "Trang tuỳ chỉnh", subtitle: "Bất kỳ trang web nào", url: "",
+            symbol: "globe", gradient: [0x8E8E93, 0x48484A], domains: []
         ),
     ]
 
     static func find(_ id: String) -> ServiceDefinition {
         all.first { $0.id == id } ?? all.last!
+    }
+
+    /// Sign-in pages that services open in a popup or link to; they must stay inside the account's
+    /// own cookie store instead of going to the user's browser.
+    static func isSignInPage(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        let hosts = [
+            "accounts.google.com", "login.microsoftonline.com", "login.live.com", "appleid.apple.com",
+            "id.zalo.me", "oauth.zaloapp.com", "account.zalo.me",
+        ]
+        if hosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return true }
+        if host == "facebook.com" || host.hasSuffix(".facebook.com") {
+            let path = url.path.lowercased()
+            return path.contains("/dialog/") || path.hasPrefix("/login")
+        }
+        return false
     }
 }
 

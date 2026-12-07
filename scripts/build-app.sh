@@ -21,6 +21,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/ChatDock" "$APP/Contents/MacOS/ChatDock"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp -R "$ROOT/Resources/vi.lproj" "$APP/Contents/Resources/"
+cp -R "$ROOT/Resources/ServiceIcons" "$APP/Contents/Resources/"
 cp "$ROOT/build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/CREDITS.md" "$APP/Contents/Resources/CREDITS.md"
 

@@ -109,9 +109,13 @@ final class AppModel: ObservableObject {
     func addAccount(serviceID: String, name: String, customURL: String?, sleepPolicy: SleepPolicy) {
         let service = ServiceCatalog.find(serviceID)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var fallback = defaultName(for: service)
+        if service.isCustom, let host = customURL.flatMap(URL.init(string:))?.host {
+            fallback = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
         let account = Account(
             serviceID: service.id,
-            name: trimmed.isEmpty ? defaultName(for: service) : trimmed,
+            name: trimmed.isEmpty ? fallback : trimmed,
             customURL: service.isCustom ? customURL : nil,
             sleepPolicy: sleepPolicy
         )
