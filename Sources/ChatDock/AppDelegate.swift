@@ -89,6 +89,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "settings": model.showSettings()
         case "downloads":
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [model] in model.showingDownloads = true }
+        case "test-notification":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [model] in
+                model.notifier.postInfo(title: "Thông báo thử", body: "Nếu bạn thấy khung này, thông báo của ChatDock đã hoạt động.")
+            }
         case "inbox": model.panel = .inbox
         case "palette": model.showingPalette = true
         case "edit-account": model.editingAccount = model.selectedAccount

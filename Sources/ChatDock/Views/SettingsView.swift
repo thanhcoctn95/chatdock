@@ -556,8 +556,13 @@ private struct NotificationSettings: View {
                     .disabled(!model.settings.notificationsEnabled)
                 Toggle("Nhấp nháy biểu tượng Dock khi có tin mới", isOn: $model.settings.bounceDock)
                     .disabled(!model.settings.notificationsEnabled)
-                Button("Mở cài đặt Thông báo của macOS…") {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                HStack {
+                    Button("Gửi thông báo thử") {
+                        model.notifier.postInfo(title: "Thông báo thử", body: "Nếu bạn thấy khung này, thông báo của ChatDock đã hoạt động.")
+                    }
+                    Button("Mở cài đặt Thông báo của macOS…") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                    }
                 }
             }
             Section {
