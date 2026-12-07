@@ -23,6 +23,10 @@ struct ContentView: View {
                 case .web: EmptyView()
                 }
 
+                if model.settings.blurWhenInactive, !model.appActive, !model.locked {
+                    PrivacyCover()
+                }
+
                 if model.showingPalette {
                     Color.black.opacity(0.18)
                         .ignoresSafeArea()
@@ -33,6 +37,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .toolbar { MainToolbar(model: model) }
         }
+        .overlay { if model.locked { LockScreen() } }
         .frame(minWidth: 720, minHeight: 480)
         .sheet(isPresented: $model.showingAddAccount) {
             AddAccountView().environmentObject(model)
@@ -105,5 +110,49 @@ private struct SleepingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// Covers everything, including the sidebar, while the app is locked.
+private struct LockScreen: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.secondary)
+            Text("ChatDock đang khoá").font(.title.weight(.semibold))
+            if model.totalUnread > 0 {
+                Text("\(model.totalUnread) tin chưa đọc").foregroundStyle(.secondary)
+            }
+            Button {
+                model.unlock()
+            } label: {
+                Label("Mở khoá", systemImage: AppModel.biometryName == nil ? "key.fill" : "touchid")
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .keyboardShortcut(.defaultAction)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .contentShape(Rectangle())
+        .onAppear { if NSApp.isActive { model.unlock() } }
+    }
+}
+
+/// Hides page content while another app is in front.
+private struct PrivacyCover: View {
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.thickMaterial)
+            Color(nsColor: .windowBackgroundColor).opacity(0.55)
+            VStack(spacing: 8) {
+                Image(systemName: "eye.slash").font(.system(size: 30))
+                Text("Nội dung được ẩn khi bạn dùng ứng dụng khác").font(.callout)
+            }
+            .foregroundStyle(.secondary)
+        }
+        .allowsHitTesting(false)
     }
 }

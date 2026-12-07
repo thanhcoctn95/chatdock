@@ -1,67 +1,616 @@
 import SwiftUI
 
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case general, accounts, storage, notifications, focus, shortcuts, privacy, lock, license, about
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: "Chung"
+        case .accounts: "Tài khoản & dịch vụ"
+        case .storage: "Lưu trữ"
+        case .notifications: "Thông báo"
+        case .focus: "Tập trung"
+        case .shortcuts: "Phím tắt"
+        case .privacy: "Quyền riêng tư"
+        case .lock: "Khoá app"
+        case .license: "Giấy phép"
+        case .about: "Giới thiệu"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .accounts: "person.2"
+        case .storage: "internaldrive"
+        case .notifications: "bell.badge"
+        case .focus: "moon"
+        case .shortcuts: "keyboard"
+        case .privacy: "hand.raised"
+        case .lock: "lock"
+        case .license: "checkmark.seal"
+        case .about: "info.circle"
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            PanelHeader(title: "Cài đặt") { EmptyView() }
-            Form {
-                Section("Thông báo") {
-                    Toggle("Hiện thông báo hệ thống", isOn: $model.settings.notificationsEnabled)
-                    Toggle("Phát âm thanh", isOn: $model.settings.playSound)
-                        .disabled(!model.settings.notificationsEnabled)
-                    Toggle("Không làm phiền (vẫn lưu vào hộp thư)", isOn: $model.settings.doNotDisturb)
-                    Toggle("Hiện tổng số tin chưa đọc trên Dock", isOn: $model.settings.dockBadge)
-                    Button("Mở cài đặt Thông báo của macOS…") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
-                    }
+        HStack(spacing: 0) {
+            List(selection: Binding(get: { model.settingsSection }, set: { if let value = $0 { model.settingsSection = value } })) {
+                ForEach(SettingsSection.allCases) { section in
+                    Label(section.title, systemImage: section.symbol).tag(section)
                 }
+            }
+            .listStyle(.sidebar)
+            .frame(width: 220)
 
-                Section {
-                    Stepper(value: $model.settings.sleepAfterMinutes, in: 5...240, step: 5) {
-                        Text("Cho ngủ sau \(model.settings.sleepAfterMinutes) phút không xem")
-                    }
-                } header: {
-                    Text("Tiết kiệm RAM")
-                } footer: {
-                    Text("Chỉ áp dụng cho tài khoản đặt chế độ “Ngủ khi không dùng”. Tài khoản đang ngủ không nhận thông báo.")
-                        .foregroundStyle(.secondary)
-                }
+            Divider()
 
-                Section("Hộp thư thông báo") {
-                    Picker("Giữ lịch sử", selection: $model.settings.inboxKeepDays) {
-                        Text("7 ngày").tag(7)
-                        Text("30 ngày").tag(30)
-                        Text("90 ngày").tag(90)
-                        Text("1 năm").tag(365)
-                    }
-                }
-
-                Section("Tải về") {
-                    Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
-                }
-
-                Section("Hệ thống") {
-                    Toggle("Mở ChatDock khi đăng nhập máy", isOn: Binding(
-                        get: { model.launchAtLogin },
-                        set: { model.launchAtLogin = $0 }
-                    ))
-                    LabeledContent("Phiên bản", value: Bundle.main.shortVersion)
-                    HStack {
-                        Button("Mở thư mục dữ liệu") {
-                            NSWorkspace.shared.open(model.paths.support)
+            VStack(spacing: 0) {
+                PanelHeader(title: model.settingsSection.title) { EmptyView() }
+                ScrollView {
+                    Group {
+                        switch model.settingsSection {
+                        case .general: GeneralSettings()
+                        case .accounts: AccountsSettings()
+                        case .storage: StorageSettings()
+                        case .notifications: NotificationSettings()
+                        case .focus: FocusSettings()
+                        case .shortcuts: ShortcutsSettings()
+                        case .privacy: PrivacySettings()
+                        case .lock: LockSettings()
+                        case .license: LicenseSettings()
+                        case .about: AboutSettings()
                         }
-                        Button("Mở thư mục Tải về") {
-                            NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
+                    }
+                    .scrollContentBackground(.hidden)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 24)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+private extension View {
+    /// Grouped-form footers on macOS align wrapped lines to the trailing edge; settings notes read better left-aligned.
+    func settingsFooter() -> some View {
+        foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: Sections
+
+private struct GeneralSettings: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section("Khởi động") {
+                Toggle("Mở ChatDock khi đăng nhập máy", isOn: Binding(
+                    get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }
+                ))
+                Toggle("Hỏi trước khi thoát", isOn: $model.settings.confirmQuit)
+            }
+            Section("Hiển thị") {
+                Toggle("Biểu tượng trên thanh menu (kèm số tin chưa đọc)", isOn: $model.settings.menuBarIcon)
+                Toggle("Hiện tổng số tin chưa đọc trên Dock", isOn: $model.settings.dockBadge)
+            }
+            Section {
+                Stepper(value: $model.settings.sleepAfterMinutes, in: 5...240, step: 5) {
+                    Text("Cho ngủ sau \(model.settings.sleepAfterMinutes) phút không xem")
+                }
+            } header: {
+                Text("Tiết kiệm RAM")
+            } footer: {
+                Text("Chỉ áp dụng cho tài khoản đặt chế độ “Ngủ khi không dùng”. Tài khoản đang gọi hoặc đang tải tệp không bị cho ngủ.")
+                    .settingsFooter()
+            }
+            Section("Tải về") {
+                Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
+                Button("Mở thư mục Tải về") {
+                    NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+}
+
+private struct AccountsSettings: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                if model.accounts.isEmpty {
+                    Text("Chưa có tài khoản nào.").foregroundStyle(.secondary)
+                }
+                ForEach(Array(model.accounts.enumerated()), id: \.element.id) { index, account in
+                    HStack(spacing: 10) {
+                        AccountTile(account: account, size: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(account.name)
+                            Text(detail(account)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button { model.move(account.id, by: -1) } label: { Image(systemName: "chevron.up") }
+                            .disabled(index == 0).help("Di chuyển lên")
+                        Button { model.move(account.id, by: 1) } label: { Image(systemName: "chevron.down") }
+                            .disabled(index == model.accounts.count - 1).help("Di chuyển xuống")
+                        Button("Cài đặt…") { model.editingAccount = account }
+                        Menu {
+                            AccountActionItems(model: model, account: account)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                    }
+                    .buttonStyle(.borderless)
+                }
+            } footer: {
+                Button("Thêm dịch vụ…") { model.showingAddAccount = true }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+
+    private func detail(_ account: Account) -> String {
+        var parts = [account.service.isCustom ? (account.defaultURL.host ?? "") : account.service.name]
+        parts.append(model.awake.contains(account.id) ? "Đang chạy" : "Đang ngủ")
+        parts.append(account.sleepPolicy == .smart ? "Tự ngủ" : "Luôn chạy")
+        if !account.notificationsEnabled { parts.append("Tắt thông báo") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+private struct StorageSettings: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var usage: [UUID: StorageUsage] = [:]
+    @State private var inboxBytes: Int64 = 0
+    @State private var measuring = false
+    @State private var measuredAt: Date?
+    @State private var confirmSignOut: Account?
+    @State private var confirmClearInbox = false
+
+    private var total: StorageUsage {
+        usage.values.reduce(into: StorageUsage()) { $0.data += $1.data; $0.cache += $1.cache }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(StorageMeter.format(total.total + inboxBytes)).font(.system(size: 28, weight: .semibold))
+                        Text("tổng cộng").foregroundStyle(.secondary)
+                        Spacer()
+                        if measuring { ProgressView().controlSize(.small) }
+                        Button("Đo lại") { Task { await measure() } }.disabled(measuring)
+                    }
+                    UsageBar(data: total.data + inboxBytes, cache: total.cache)
+                    HStack(spacing: 16) {
+                        legend(.accentColor, "Dữ liệu", total.data + inboxBytes)
+                        legend(.orange, "Cache", total.cache)
+                        Spacer()
+                        if let measuredAt {
+                            Text("Đo \(measuredAt.relativeVietnamese)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } footer: {
+                Text("Cache là bản sao tạm của trang và ảnh, xoá lúc nào cũng được. Dữ liệu gồm cookie, đăng nhập và tin nhắn lưu ngoại tuyến; xoá dữ liệu sẽ đăng xuất tài khoản.")
+                    .settingsFooter()
+            }
+
+            Section("Theo tài khoản") {
+                ForEach(model.accounts) { account in
+                    let item = usage[account.id] ?? StorageUsage()
+                    HStack(spacing: 10) {
+                        AccountTile(account: account, size: 26)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(account.name)
+                            Text("Dữ liệu \(StorageMeter.format(item.data)) · Cache \(StorageMeter.format(item.cache))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(StorageMeter.format(item.total)).monospacedDigit()
+                        Menu {
+                            Button("Xoá cache") {
+                                Task { await model.clearCache(account.id); await measure() }
+                            }
+                            Button("Hiện trong Finder") {
+                                let folder = StorageMeter.folder(for: account.id)
+                                if FileManager.default.fileExists(atPath: folder.path) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([folder])
+                                } else {
+                                    NSWorkspace.shared.open(StorageMeter.storesFolder)
+                                }
+                            }
+                            Divider()
+                            Button("Đăng xuất và xoá dữ liệu…", role: .destructive) { confirmSignOut = account }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .buttonStyle(.borderless)
+                    }
+                }
+                if model.accounts.count > 1 {
+                    Button("Xoá cache của tất cả tài khoản") {
+                        Task {
+                            for account in model.accounts { await model.clearCache(account.id) }
+                            await measure()
                         }
                     }
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+
+            Section("Hộp thư thông báo") {
+                LabeledContent("Dung lượng", value: StorageMeter.format(inboxBytes))
+                Picker("Giữ lịch sử", selection: $model.settings.inboxKeepDays) {
+                    Text("7 ngày").tag(7)
+                    Text("30 ngày").tag(30)
+                    Text("90 ngày").tag(90)
+                    Text("1 năm").tag(365)
+                }
+                Button("Xoá toàn bộ lịch sử thông báo…", role: .destructive) { confirmClearInbox = true }
+            }
+
+            Section("Nơi lưu") {
+                LabeledContent("Cài đặt và hộp thư") {
+                    Button(model.paths.support.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
+                        NSWorkspace.shared.open(model.paths.support)
+                    }
+                    .buttonStyle(.link)
+                }
+                LabeledContent("Dữ liệu trang web") {
+                    Button(StorageMeter.storesFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
+                        NSWorkspace.shared.open(StorageMeter.storesFolder)
+                    }
+                    .buttonStyle(.link)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .task { await measure() }
+        .confirmationDialog(
+            "Đăng xuất “\(confirmSignOut?.name ?? "")”?",
+            isPresented: Binding(get: { confirmSignOut != nil }, set: { if !$0 { confirmSignOut = nil } }),
+            presenting: confirmSignOut
+        ) { account in
+            Button("Đăng xuất và xoá dữ liệu", role: .destructive) {
+                model.signOut(account.id)
+                Task { try? await Task.sleep(for: .seconds(1)); await measure() }
+            }
+        } message: { _ in
+            Text("Cookie, đăng nhập và dữ liệu trang của riêng tài khoản này bị xoá. Tài khoản vẫn nằm trong ChatDock.")
+        }
+        .confirmationDialog("Xoá toàn bộ lịch sử thông báo?", isPresented: $confirmClearInbox) {
+            Button("Xoá", role: .destructive) {
+                model.clearInboxHistory()
+                Task { await measure() }
+            }
+        }
+    }
+
+    private func measure() async {
+        measuring = true
+        let ids = model.accounts.map(\.id)
+        let inboxFiles = ["", "-wal", "-shm"].map { URL(fileURLWithPath: model.paths.inbox.path + $0) }
+        usage = await StorageMeter.measure(ids)
+        inboxBytes = inboxFiles.map(StorageMeter.allocatedSize(of:)).reduce(0, +)
+        measuredAt = Date()
+        measuring = false
+    }
+
+    private func legend(_ color: Color, _ title: String, _ bytes: Int64) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(title)
+            Text(StorageMeter.format(bytes)).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .font(.callout)
+    }
+}
+
+private struct UsageBar: View {
+    let data: Int64
+    let cache: Int64
+
+    var body: some View {
+        GeometryReader { geometry in
+            let total = max(Double(data + cache), 1)
+            HStack(spacing: 2) {
+                Capsule().fill(Color.accentColor).frame(width: max(4, geometry.size.width * Double(data) / total))
+                if cache > 0 {
+                    Capsule().fill(Color.orange).frame(width: max(4, geometry.size.width * Double(cache) / total - 2))
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(height: 10)
+        .background(Capsule().fill(Color.secondary.opacity(0.15)))
+    }
+}
+
+private struct NotificationSettings: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section("Thông báo hệ thống") {
+                Toggle("Hiện thông báo tin nhắn mới", isOn: $model.settings.notificationsEnabled)
+                Toggle("Phát âm thanh", isOn: $model.settings.playSound)
+                    .disabled(!model.settings.notificationsEnabled)
+                Toggle("Hiện người gửi và nội dung tin nhắn", isOn: $model.settings.notificationPreview)
+                    .disabled(!model.settings.notificationsEnabled)
+                Button("Mở cài đặt Thông báo của macOS…") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                }
+            }
+            Section("Theo tài khoản") {
+                ForEach(model.accounts) { account in
+                    HStack(spacing: 10) {
+                        AccountTile(account: account, size: 24)
+                        Text(account.name)
+                        Spacer()
+                        Toggle("Thông báo", isOn: Binding(
+                            get: { account.notificationsEnabled },
+                            set: { value in model.update(account.id) { $0.notificationsEnabled = value } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        Toggle("Số chưa đọc", isOn: Binding(
+                            get: { account.showBadge },
+                            set: { value in model.update(account.id) { $0.showBadge = value } }
+                        ))
+                        .toggleStyle(.checkbox)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+}
+
+private struct FocusSettings: View {
+    @EnvironmentObject private var model: AppModel
+    private let weekdays = [(2, "T2"), (3, "T3"), (4, "T4"), (5, "T5"), (6, "T6"), (7, "T7"), (1, "CN")]
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Không làm phiền", isOn: $model.settings.doNotDisturb)
+            } footer: {
+                Text("Thông báo vẫn được lưu vào hộp thư, chỉ không hiện lên màn hình. Bật nhanh bằng ⇧⌘D hoặc nút mặt trăng ở thanh bên.")
+                    .settingsFooter()
+            }
+            Section {
+                Toggle("Tự tắt thông báo theo lịch", isOn: $model.settings.quietHoursEnabled)
+                if model.settings.quietHoursEnabled {
+                    DatePicker("Từ", selection: time(\.quietStart), displayedComponents: .hourAndMinute)
+                    DatePicker("Đến", selection: time(\.quietEnd), displayedComponents: .hourAndMinute)
+                    LabeledContent("Các ngày") {
+                        HStack(spacing: 4) {
+                            ForEach(weekdays, id: \.0) { day, label in
+                                Toggle(label, isOn: Binding(
+                                    get: { model.settings.quietDays.contains(day) },
+                                    set: { on in
+                                        if on { model.settings.quietDays.insert(day) } else { model.settings.quietDays.remove(day) }
+                                    }
+                                ))
+                                .toggleStyle(.button)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Giờ yên lặng")
+            } footer: {
+                if model.settings.quietHoursEnabled {
+                    Text(model.quietNow ? "Đang trong giờ yên lặng." : "Ngoài giờ yên lặng.")
+                        .settingsFooter()
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+
+    private func time(_ key: WritableKeyPath<AppSettings, Int>) -> Binding<Date> {
+        Binding {
+            Calendar.current.date(
+                bySettingHour: model.settings[keyPath: key] / 60, minute: model.settings[keyPath: key] % 60,
+                second: 0, of: Date()
+            ) ?? Date()
+        } set: { date in
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+            model.settings[keyPath: key] = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        }
+    }
+}
+
+private struct ShortcutsSettings: View {
+    private let groups: [(String, [(String, String)])] = [
+        ("Tài khoản", [
+            ("⌘1 … ⌘9", "Chuyển tới tài khoản 1–9"),
+            ("⌥⌘↑ / ⌥⌘↓", "Tài khoản trước / tiếp theo"),
+            ("⌘J", "Tài khoản có tin chưa đọc tiếp theo"),
+            ("⌘N", "Thêm dịch vụ"),
+            ("⌥⌘E", "Cài đặt tài khoản đang mở"),
+        ]),
+        ("Cửa sổ", [
+            ("⌘K", "Bảng lệnh"),
+            ("⌃⌘S", "Ẩn/hiện thanh bên"),
+            ("⇧⌘I", "Hộp thư thông báo"),
+            ("⇧⌘D", "Không làm phiền"),
+            ("⌃⌘L", "Khoá ChatDock"),
+            ("⌘,", "Cài đặt"),
+            ("⌃⌘F", "Toàn màn hình"),
+        ]),
+        ("Trang", [
+            ("⌘R", "Tải lại"),
+            ("⇧⌘H", "Về trang chủ"),
+            ("⌘[ / ⌘]", "Quay lại / Tiến tới"),
+            ("⌘= / ⌘- / ⌘0", "Phóng to / Thu nhỏ / Cỡ thật"),
+        ]),
+    ]
+
+    var body: some View {
+        Form {
+            ForEach(groups, id: \.0) { group in
+                Section(group.0) {
+                    ForEach(group.1, id: \.0) { keys, action in
+                        LabeledContent(action) {
+                            Text(keys).font(.body.monospaced()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+}
+
+private struct PrivacySettings: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Hiện người gửi và nội dung trong thông báo", isOn: $model.settings.notificationPreview)
+                Toggle("Làm mờ nội dung khi chuyển sang ứng dụng khác", isOn: $model.settings.blurWhenInactive)
+            } footer: {
+                Text("Hữu ích khi chia sẻ màn hình hoặc có người ngồi cạnh. Khi tắt nội dung, thông báo chỉ ghi “Tin nhắn mới”.")
+                    .settingsFooter()
+            }
+            Section("Tải về") {
+                Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
+            }
+            Section {
+                LabeledContent("Camera và micro") {
+                    Text("Chỉnh trong Cài đặt từng tài khoản").foregroundStyle(.secondary)
+                }
+                LabeledContent("Khung nhúng và quảng cáo") {
+                    Text("Không thể tạo thông báo, tự tải tệp hay dùng camera").foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Bảo vệ sẵn có")
+            }
+            Section {
+                Button("Mở nhật ký chẩn đoán") { NSWorkspace.shared.activateFileViewerSelecting([model.paths.diagnostics]) }
+            } footer: {
+                Text("Nhật ký chỉ ghi sự kiện (mở app, lỗi tải trang…), không bao giờ chứa nội dung tin nhắn.")
+                    .settingsFooter()
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+}
+
+private struct LockSettings: View {
+    @EnvironmentObject private var model: AppModel
+    private let biometry = AppModel.biometryName
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Khoá ChatDock", isOn: Binding(
+                    get: { model.settings.lockEnabled }, set: { model.enableLock($0) }
+                ))
+                if model.settings.lockEnabled {
+                    Picker("Tự khoá khi không dùng", selection: $model.settings.autoLockMinutes) {
+                        Text("Không bao giờ").tag(0)
+                        Text("1 phút").tag(1)
+                        Text("5 phút").tag(5)
+                        Text("15 phút").tag(15)
+                        Text("30 phút").tag(30)
+                        Text("1 giờ").tag(60)
+                    }
+                    Toggle("Khoá khi khoá màn hình hoặc máy ngủ", isOn: $model.settings.lockWithScreen)
+                    Button("Khoá ngay (⌃⌘L)") { model.lock() }
+                }
+            } footer: {
+                Text("Mở khoá bằng \(biometry.map { "\($0) hoặc " } ?? "")mật khẩu đăng nhập máy Mac. Khi khoá, nội dung bị ẩn và thông báo chỉ ghi “Tin nhắn mới”; tài khoản vẫn nhận tin bình thường.")
+                    .settingsFooter()
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+}
+
+private struct LicenseSettings: View {
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    Image(systemName: "checkmark.seal.fill").font(.system(size: 34)).foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Miễn phí").font(.title2.weight(.semibold))
+                        Text("Mọi tính năng đều mở, không giới hạn số tài khoản, không cần khoá bản quyền.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            Section("Ghi công") {
+                Text("Cách đếm tin chưa đọc tham khảo ferdium-recipes (giấy phép MIT).")
+                Text("Logo dịch vụ là nhãn hiệu của các công ty sở hữu, chỉ dùng để nhận diện dịch vụ.")
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+}
+
+private struct AboutSettings: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("ChatDock").font(.title2.weight(.semibold))
+                        Text("Phiên bản \(Bundle.main.shortVersion)").foregroundStyle(.secondary)
+                        Text("Gom các ứng dụng nhắn tin vào một cửa sổ, mỗi tài khoản một kho đăng nhập riêng.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            Section {
+                LabeledContent("Tài khoản", value: "\(model.accounts.count)")
+                LabeledContent("Đang chạy", value: "\(model.awake.count)")
+                LabeledContent("macOS", value: ProcessInfo.processInfo.operatingSystemVersionString)
+                HStack {
+                    Button("Mở thư mục dữ liệu") { NSWorkspace.shared.open(model.paths.support) }
+                    Button("Mở nhật ký chẩn đoán") { NSWorkspace.shared.activateFileViewerSelecting([model.paths.diagnostics]) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
     }
 }

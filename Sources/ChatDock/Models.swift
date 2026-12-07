@@ -346,8 +346,41 @@ struct AppSettings: Codable, Equatable {
     var sleepAfterMinutes = 30
     var inboxKeepDays = 30
     var askDownloadLocation = false
+    var menuBarIcon = true
+    var confirmQuit = false
+    /// Show sender and message text in macOS notifications (the inbox always keeps them).
+    var notificationPreview = true
+    /// Covers the web pages with a blur while ChatDock is not the active app.
+    var blurWhenInactive = false
+    var quietHoursEnabled = false
+    /// Minutes after midnight.
+    var quietStart = 22 * 60
+    var quietEnd = 7 * 60
+    /// Calendar weekdays (1 = Sunday … 7 = Saturday) on which quiet hours begin.
+    var quietDays: Set<Int> = Set(1...7)
+    var lockEnabled = false
+    /// Lock after this many minutes without using ChatDock; 0 = only lock manually.
+    var autoLockMinutes = 15
+    var lockWithScreen = true
 
     init() {}
+
+    /// Whether `date` falls in the quiet window. A window that crosses midnight belongs to the
+    /// day it starts on; equal start and end means the whole day.
+    static func isQuiet(at date: Date, start: Int, end: Int, days: Set<Int>, calendar: Calendar = .current) -> Bool {
+        let parts = calendar.dateComponents([.hour, .minute, .weekday], from: date)
+        let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        let weekday = parts.weekday ?? 1
+        let yesterday = weekday == 1 ? 7 : weekday - 1
+        if start == end { return days.contains(weekday) }
+        if start < end { return days.contains(weekday) && minute >= start && minute < end }
+        if minute >= start { return days.contains(weekday) }
+        return minute < end && days.contains(yesterday)
+    }
+
+    func isQuiet(at date: Date = Date()) -> Bool {
+        quietHoursEnabled && Self.isQuiet(at: date, start: quietStart, end: quietEnd, days: quietDays)
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -358,6 +391,17 @@ struct AppSettings: Codable, Equatable {
         sleepAfterMinutes = try c.decodeIfPresent(Int.self, forKey: .sleepAfterMinutes) ?? 30
         inboxKeepDays = try c.decodeIfPresent(Int.self, forKey: .inboxKeepDays) ?? 30
         askDownloadLocation = try c.decodeIfPresent(Bool.self, forKey: .askDownloadLocation) ?? false
+        menuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .menuBarIcon) ?? true
+        confirmQuit = try c.decodeIfPresent(Bool.self, forKey: .confirmQuit) ?? false
+        notificationPreview = try c.decodeIfPresent(Bool.self, forKey: .notificationPreview) ?? true
+        blurWhenInactive = try c.decodeIfPresent(Bool.self, forKey: .blurWhenInactive) ?? false
+        quietHoursEnabled = try c.decodeIfPresent(Bool.self, forKey: .quietHoursEnabled) ?? false
+        quietStart = try c.decodeIfPresent(Int.self, forKey: .quietStart) ?? 22 * 60
+        quietEnd = try c.decodeIfPresent(Int.self, forKey: .quietEnd) ?? 7 * 60
+        quietDays = try c.decodeIfPresent(Set<Int>.self, forKey: .quietDays) ?? Set(1...7)
+        lockEnabled = try c.decodeIfPresent(Bool.self, forKey: .lockEnabled) ?? false
+        autoLockMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 15
+        lockWithScreen = try c.decodeIfPresent(Bool.self, forKey: .lockWithScreen) ?? true
     }
 }
 

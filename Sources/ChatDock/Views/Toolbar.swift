@@ -6,6 +6,17 @@ struct MainToolbar: ToolbarContent {
     @ObservedObject var model: AppModel
 
     var body: some ToolbarContent {
+        if model.locked {
+            ToolbarItem(placement: .navigation) {
+                Label("Đang khoá", systemImage: "lock.fill").labelStyle(.titleAndIcon).foregroundStyle(.secondary)
+            }
+        } else {
+            unlockedItems
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var unlockedItems: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             Button {
                 model.toggleSidebar()
@@ -263,6 +274,20 @@ struct CommandPalette: View {
             shortcut: "⇧⌘D", symbol: "moon"
         ) { model.settings.doNotDisturb.toggle() })
         list.append(Command(id: "settings", title: "Cài đặt", shortcut: "⌘,", symbol: "gearshape") { model.panel = .settings })
+        if model.totalUnread > 0 {
+            list.insert(Command(id: "next-unread", title: "Tin chưa đọc tiếp theo", shortcut: "⌘J", symbol: "envelope.badge") {
+                model.selectNextUnread()
+            }, at: model.accounts.count)
+        }
+        if model.settings.lockEnabled {
+            list.append(Command(id: "lock", title: "Khoá ChatDock", shortcut: "⌃⌘L", symbol: "lock") { model.lock() })
+        }
+        for section in SettingsSection.allCases {
+            list.append(Command(id: "settings-\(section.rawValue)", title: "Cài đặt › \(section.title)", symbol: section.symbol) {
+                model.settingsSection = section
+                model.panel = .settings
+            })
+        }
         if let account = model.selectedAccount {
             let name = account.name
             list.append(Command(id: "reload", title: "Tải lại \(name)", shortcut: "⌘R", symbol: "arrow.clockwise") { model.reload(account.id) })

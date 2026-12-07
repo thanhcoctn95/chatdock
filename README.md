@@ -13,7 +13,14 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
   "…" (Cho ngủ, Về trang chủ, Đặt trang này làm trang chủ, Nhân bản, Cài đặt, Xoá).
 - Thông báo macOS cho tin nhắn mới. Bấm vào thông báo sẽ mở đúng tài khoản và cuộc trò chuyện.
 - Hộp thư thông báo (⇧⌘I): lịch sử lưu trong SQLite, tìm kiếm không cần gõ dấu.
-- Tổng số tin chưa đọc hiện trên Dock. Có chế độ Không làm phiền (⇧⌘D).
+- Tổng số tin chưa đọc hiện trên Dock và trên thanh menu. Bấm biểu tượng thanh menu để xem tài
+  khoản, tin chưa đọc gần đây, bật Không làm phiền hoặc thoát. ⌘J nhảy tới tài khoản có tin chưa đọc.
+- Không làm phiền (⇧⌘D) và giờ yên lặng theo lịch (chọn giờ và ngày trong tuần, hỗ trợ qua đêm).
+- Khoá app (⌃⌘L) bằng Touch ID hoặc mật khẩu máy Mac; tự khoá sau một thời gian không dùng hoặc khi
+  khoá màn hình. Có thể làm mờ nội dung khi chuyển sang app khác và ẩn nội dung trong thông báo.
+- Cài đặt chia mục: Chung, Tài khoản & dịch vụ, Lưu trữ (dung lượng dữ liệu/cache từng tài khoản,
+  xoá cache, đăng xuất), Thông báo, Tập trung, Phím tắt, Quyền riêng tư, Khoá app, Giấy phép
+  (miễn phí), Giới thiệu.
 - Chế độ "Ngủ khi không dùng" giúp tiết kiệm RAM. Đăng xuất từng tài khoản, chỉnh cỡ chữ (⌘= / ⌘-).
 - Hỗ trợ tải tệp về thư mục Tải về, chọn tệp để gửi, camera và micro khi gọi.
 
@@ -22,8 +29,12 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 ```sh
 ./scripts/build-app.sh   # tạo build/ChatDock.app (tự ký bằng chứng chỉ Apple Development nếu có)
 ./scripts/install.sh     # build, cài vào /Applications và mở app
-swift test               # test hộp thư (FTS5), kiểm tra nguồn tin nhắn, script đếm tin chưa đọc
+swift test               # test hộp thư (FTS5), nguồn tin nhắn, script đếm tin chưa đọc, giờ yên lặng, dung lượng
 ```
+
+Mở thẳng một màn hình để kiểm tra: `open /Applications/ChatDock.app --args -debugOpen settings:storage`
+(hoặc `add-service`, `inbox`, `palette`, `settings:<mục>`). Với `install.sh`, đặt
+`CHATDOCK_APP_ARGS="-debugOpen settings"` và `CHATDOCK_OPEN_ARGS=-g` để mở dưới nền.
 
 Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.
 

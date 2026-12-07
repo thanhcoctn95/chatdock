@@ -30,7 +30,22 @@ final class ScriptsTests: XCTestCase {
         let recorder = Recorder()
         controller.add(recorder, contentWorld: .page, name: "chatdock")
         controller.add(recorder, contentWorld: .defaultClient, name: "chatdockProbe")
-        return (WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config), recorder)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+        // Like the app, keep the page in a window: WebKit throttles timers of pages that are not.
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 800, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = webView
+        window.orderFrontRegardless()
+        windows.append(window)
+        return (webView, recorder)
+    }
+
+    private var windows: [NSWindow] = []
+
+    override func tearDown() async throws {
+        for window in windows { window.close() }
+        windows.removeAll()
     }
 
     private func wait(timeout: TimeInterval = 10, _ condition: () -> Bool) async {
@@ -127,8 +142,23 @@ final class ScriptsTests: XCTestCase {
             </script>
             """
         webView.loadHTMLString(html, baseURL: URL(string: "https://web.whatsapp.com/")!)
-        await wait(timeout: 15) { self.unread(recorder) == 5 }
+        // Well under the 15 s cache: an early read of a still-empty store must not stick.
+        await wait(timeout: 8) { self.unread(recorder) == 5 }
         XCTAssertEqual(unread(recorder), 5)
+
+        // A new chat arriving without a title change is picked up because the row count changes.
+        _ = try await webView.callAsyncJavaScript("""
+            await new Promise((done) => {
+              const open = indexedDB.open('model-storage');
+              open.onsuccess = () => {
+                const tx = open.result.transaction('chat', 'readwrite');
+                tx.objectStore('chat').put({ id: 'h', unreadCount: 1, muteExpiration: 0 });
+                tx.oncomplete = () => { open.result.close(); done(); };
+              };
+            });
+            """, contentWorld: .page)
+        await wait(timeout: 8) { self.unread(recorder) == 6 }
+        XCTAssertEqual(unread(recorder), 6)
     }
 
     func testTitleFallback() async {

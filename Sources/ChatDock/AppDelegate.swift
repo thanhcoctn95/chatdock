@@ -20,11 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private let accountMenu = NSMenu(title: "Tài khoản")
     private var cancellables = Set<AnyCancellable>()
+    private var statusBar: StatusBarController?
 
     /// The notification delegate must exist before launch finishes, or a click on a banner that
     /// relaunched the app is delivered to nobody.
     func applicationWillFinishLaunching(_ notification: Notification) {
         model.notifier.start()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.confirmedQuit = true } }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -57,14 +61,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .store(in: &cancellables)
 
         model.bootstrap()
+        statusBar = StatusBarController(model: model)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
         openPanelFromLaunchArgument()
     }
 
-    /// `open ChatDock.app --args -debugOpen add-service|settings|inbox|palette` for screenshots and QA.
+    /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette` for screenshots and QA.
     private func openPanelFromLaunchArgument() {
-        switch UserDefaults.standard.string(forKey: "debugOpen") {
+        let value = UserDefaults.standard.string(forKey: "debugOpen") ?? ""
+        if value.hasPrefix("settings:"), let section = SettingsSection(rawValue: String(value.dropFirst(9))) {
+            model.settingsSection = section
+            model.panel = .settings
+            return
+        }
+        switch value {
         case "add-service": model.showingAddAccount = true
         case "settings": model.panel = .settings
         case "inbox": model.panel = .inbox
@@ -79,6 +90,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !flag { model.showMainWindow() }
         return true
     }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.settings.confirmQuit, !confirmedQuit else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Thoát ChatDock?"
+        alert.informativeText = "Sau khi thoát, bạn sẽ không nhận được thông báo tin nhắn mới."
+        alert.addButton(withTitle: "Thoát")
+        alert.addButton(withTitle: "Huỷ")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Không hỏi lại"
+        NSApp.activate()
+        let quit = alert.runModal() == .alertFirstButtonReturn
+        if quit, alert.suppressionButton?.state == .on { model.settings.confirmQuit = false }
+        return quit ? .terminateNow : .terminateCancel
+    }
+
+    /// Logging out or restarting the Mac must not be blocked by the quit question.
+    private var confirmedQuit = false
 
     func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
 
@@ -120,7 +149,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func previousAccount(_ sender: Any?) { model.selectNeighbor(-1) }
     @objc func sleepAccount(_ sender: Any?) { if let id = model.selectedID { model.requestSleep(id) } }
     @objc func toggleDoNotDisturb(_ sender: Any?) { model.settings.doNotDisturb.toggle() }
-    @objc func showPalette(_ sender: Any?) { model.showMainWindow(); model.showingPalette.toggle() }
+    @objc func showPalette(_ sender: Any?) {
+        guard !model.locked else { return }
+        model.showMainWindow()
+        model.showingPalette.toggle()
+    }
+    @objc func nextUnread(_ sender: Any?) { if !model.locked { model.selectNextUnread() } }
+    @objc func lockApp(_ sender: Any?) {
+        if model.settings.lockEnabled {
+            model.lock()
+        } else {
+            model.showMainWindow()
+            model.panel = .settings
+            model.settingsSection = .lock
+        }
+    }
     @objc func toggleChatDockSidebar(_ sender: Any?) { model.toggleSidebar() }
     @objc func goHome(_ sender: Any?) { if let id = model.selectedID { model.goHome(id) } }
     @objc func duplicateAccount(_ sender: Any?) { if let id = model.selectedID { model.duplicate(id) } }
@@ -146,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenu.addItem(item("Giới thiệu ChatDock", #selector(showAbout(_:))))
         appMenu.addItem(.separator())
         appMenu.addItem(item("Cài đặt…", #selector(showSettings(_:)), ","))
+        appMenu.addItem(item("Khoá ChatDock", #selector(lockApp(_:)), "l", [.command, .control]))
         appMenu.addItem(.separator())
         appMenu.addItem(item("Ẩn ChatDock", #selector(NSApplication.hide(_:)), "h"))
         appMenu.addItem(item("Ẩn ứng dụng khác", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
@@ -209,6 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         accountMenu.removeAllItems()
         accountMenu.addItem(item("Thêm tài khoản…", #selector(addAccount(_:)), "n"))
         accountMenu.addItem(item("Cài đặt tài khoản này…", #selector(editAccount(_:)), "e", [.command, .option]))
+        accountMenu.addItem(item("Tin chưa đọc tiếp theo", #selector(nextUnread(_:)), "j"))
         accountMenu.addItem(item("Cho tài khoản này ngủ", #selector(sleepAccount(_:))))
         accountMenu.addItem(item("Nhân bản tài khoản này", #selector(duplicateAccount(_:))))
         accountMenu.addItem(.separator())

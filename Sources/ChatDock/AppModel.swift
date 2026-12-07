@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import LocalAuthentication
 import ServiceManagement
 import SwiftUI
 import WebKit
@@ -19,6 +20,12 @@ final class AppModel: ObservableObject {
             saveProfile()
             applyDockBadge()
             if settings.inboxKeepDays != oldValue.inboxKeepDays { inbox.prune(keepDays: settings.inboxKeepDays); refreshInbox() }
+            if settings.quietHoursEnabled != oldValue.quietHoursEnabled || settings.quietStart != oldValue.quietStart
+                || settings.quietEnd != oldValue.quietEnd || settings.quietDays != oldValue.quietDays {
+                refreshQuietHours()
+            }
+            if !settings.lockEnabled, locked { setLocked(false) }
+            if settings.blurWhenInactive != oldValue.blurWhenInactive { updateActivity() }
         }
     }
     @Published private(set) var selectedID: UUID?
@@ -34,6 +41,11 @@ final class AppModel: ObservableObject {
     @Published var showingPalette = false
     @Published var sidebarVisibility = NavigationSplitViewVisibility.all
     @Published var editingAccount: Account?
+    /// Inside the scheduled quiet hours right now.
+    @Published private(set) var quietNow = false
+    @Published private(set) var locked = false
+    @Published private(set) var appActive = true
+    @Published var settingsSection = SettingsSection.general
     @Published var pendingDelete: Account?
 
     let stack = WebStackHostView()
@@ -49,6 +61,9 @@ final class AppModel: ObservableObject {
     private var recentNotifications: [String: Date] = [:]
     private var observers: [NSObjectProtocol] = []
     private var pendingStoreRemovals: [UUID] = []
+    private var lastInteraction = Date()
+    private var interactionMonitor: Any?
+    private var unlocking = false
 
     private init() {
         log = DiagnosticsLog(url: paths.diagnostics)
@@ -75,18 +90,47 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.wake(id) }
         }
 
-        sleepTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sleepIdleAccounts() }
+        if settings.lockEnabled { setLocked(true) }
+        refreshQuietHours()
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sleepIdleAccounts()
+                self?.refreshQuietHours()
+                self?.autoLockIfIdle()
+            }
         }
         let center = NotificationCenter.default
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.appActive = NSApp.isActive
                     self?.updateActivity()
                     self?.markSelectedRead()
                 }
             })
         }
+        let lockNow: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.settings.lockWithScreen else { return }
+                self.lock()
+            }
+        }
+        observers.append(DistributedNotificationCenter.default().addObserver(
+            forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: lockNow
+        ))
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: lockNow
+        ))
+        interactionMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] event in
+            let responder = event.window?.firstResponder as? NSView
+            let blocked = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return false }
+                self.lastInteraction = Date()
+                return self.locked && responder?.isDescendant(of: self.stack) == true
+            }
+            return blocked ? nil : event
+        }
+        appActive = NSApp.isActive
         updateActivity()
     }
 
@@ -352,7 +396,7 @@ final class AppModel: ObservableObject {
     }
 
     private func focusSelected() {
-        guard panel == .web, let webView = selectedSession?.webView else { return }
+        guard panel == .web, !locked, let webView = selectedSession?.webView else { return }
         DispatchQueue.main.async { [weak self] in
             self?.window?.makeFirstResponder(webView)
         }
@@ -360,7 +404,7 @@ final class AppModel: ObservableObject {
 
     /// Same meaning as a browser tab's visibility: on screen, whether or not the app has focus.
     private func isOnScreen(_ id: UUID) -> Bool {
-        guard let window, window.isVisible, !window.isMiniaturized else { return false }
+        guard !locked, let window, window.isVisible, !window.isMiniaturized else { return false }
         return panel == .web && selectedID == id
     }
 
@@ -424,15 +468,16 @@ final class AppModel: ObservableObject {
             notificationID: notificationID, isRead: viewing
         )
         refreshInbox()
-        let muted = !settings.notificationsEnabled || settings.doNotDisturb || !account.notificationsEnabled
+        let muted = !settings.notificationsEnabled || isQuiet || !account.notificationsEnabled
         log.write("notification", [
             "account": accountID.uuidString, "viewing": viewing, "muted": muted,
             "titleLength": title.count, "bodyLength": body.count,
         ])
         guard !viewing, !muted else { return }
+        let reveal = settings.notificationPreview && !locked
         notifier.post(
             account: account, notificationID: notificationID, entryID: entryID,
-            title: title, body: body, sound: settings.playSound && !silent
+            title: reveal ? title : "", body: reveal ? body : "Tin nhắn mới", sound: settings.playSound && !silent
         )
     }
 
@@ -464,8 +509,119 @@ final class AppModel: ObservableObject {
 
     func downloadFinished(accountID: UUID, filename: String?) {
         log.write("download.finished", ["account": accountID.uuidString])
-        guard settings.notificationsEnabled, !settings.doNotDisturb else { return }
-        notifier.postInfo(title: "Đã tải xong", body: filename ?? "Tệp đã được lưu.")
+        guard settings.notificationsEnabled, !isQuiet else { return }
+        let reveal = settings.notificationPreview && !locked
+        notifier.postInfo(title: "Đã tải xong", body: reveal ? (filename ?? "Tệp đã được lưu.") : "Tệp đã được lưu.")
+    }
+
+    // MARK: Focus & lock
+
+    /// Notifications are kept in the inbox but not shown.
+    var isQuiet: Bool { settings.doNotDisturb || quietNow }
+
+    func refreshQuietHours() {
+        let now = settings.isQuiet()
+        if now != quietNow {
+            quietNow = now
+            log.write("quietHours", ["active": now])
+        }
+    }
+
+    func lock() {
+        guard settings.lockEnabled, !locked else { return }
+        setLocked(true)
+    }
+
+    private func setLocked(_ value: Bool) {
+        locked = value
+        stack.concealed = value
+        if value {
+            showingPalette = false
+            showingAddAccount = false
+            editingAccount = nil
+            window?.makeFirstResponder(nil)
+        } else {
+            lastInteraction = Date()
+        }
+        log.write(value ? "app.locked" : "app.unlocked")
+        updateActivity()
+    }
+
+    /// Touch ID, Apple Watch or the Mac's login password, whichever the system offers.
+    func unlock() {
+        guard locked, !unlocking else { return }
+        unlocking = true
+        let context = LAContext()
+        context.localizedFallbackTitle = "Dùng mật khẩu máy"
+        Task {
+            defer { unlocking = false }
+            do {
+                let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "mở khoá ChatDock")
+                if ok { setLocked(false); focusSelected(); markSelectedRead() }
+            } catch {
+                log.write("unlock.failed", ["code": (error as NSError).code])
+            }
+        }
+    }
+
+    /// Turning the lock on also requires proving you can unlock it.
+    func enableLock(_ enabled: Bool) {
+        guard enabled else { settings.lockEnabled = false; return }
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            let alert = NSAlert()
+            alert.messageText = "Không bật được khoá app"
+            alert.informativeText = "Máy chưa đặt mật khẩu đăng nhập hoặc Touch ID."
+            alert.runModal()
+            return
+        }
+        Task {
+            if (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "bật khoá ChatDock")) == true {
+                settings.lockEnabled = true
+            }
+        }
+    }
+
+    static var biometryName: String? {
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return nil }
+        return context.biometryType == .touchID ? "Touch ID" : "Sinh trắc học"
+    }
+
+    private func autoLockIfIdle() {
+        guard settings.lockEnabled, !locked, settings.autoLockMinutes > 0 else { return }
+        if Date().timeIntervalSince(lastInteraction) > Double(settings.autoLockMinutes) * 60 { lock() }
+    }
+
+    /// Next account (after the selected one, wrapping) that has unread messages.
+    func selectNextUnread() {
+        guard !accounts.isEmpty else { return }
+        let start = selectedID.flatMap { id in accounts.firstIndex { $0.id == id } } ?? -1
+        for step in 1...accounts.count {
+            let account = accounts[(start + step + accounts.count) % accounts.count]
+            if (unread[account.id] ?? 0) > 0, account.id != selectedID || panel != .web {
+                showMainWindow()
+                select(account.id)
+                return
+            }
+        }
+        NSSound.beep()
+    }
+
+    // MARK: Storage
+
+    func clearCache(_ id: UUID) async {
+        let store = sessions[id]?.webView.configuration.websiteDataStore ?? WKWebsiteDataStore(forIdentifier: id)
+        await store.removeData(
+            ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast
+        )
+        log.write("cache.cleared", ["account": id.uuidString])
+    }
+
+    func clearInboxHistory() {
+        inbox.deleteAll()
+        refreshInbox()
     }
 
     // MARK: Settings
@@ -516,6 +672,12 @@ final class AppModel: ObservableObject {
 final class WebStackHostView: NSView {
     private weak var selectedView: NSView?
 
+    /// Hides every page and blocks mouse input while ChatDock is locked. Unlike `isHidden` this
+    /// keeps the pages running at full speed, so locked accounts still count and notify.
+    var concealed = false {
+        didSet { alphaValue = concealed ? 0 : 1 }
+    }
+
     override var isFlipped: Bool { true }
 
     func arrange(_ views: [NSView], selected: NSView?) {
@@ -539,7 +701,7 @@ final class WebStackHostView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let selectedView, selectedView.superview === self else { return nil }
+        guard !concealed, let selectedView, selectedView.superview === self else { return nil }
         return selectedView.hitTest(convert(point, from: superview))
     }
 }

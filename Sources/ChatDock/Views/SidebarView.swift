@@ -41,11 +41,15 @@ struct SidebarView: View {
                     model.panel = model.panel == .inbox ? .web : .inbox
                 }
                 SidebarToolButton(
-                    symbol: model.settings.doNotDisturb ? "moon.fill" : "moon",
-                    help: model.settings.doNotDisturb ? "Đang tắt thông báo — bấm để bật lại" : "Không làm phiền",
-                    active: model.settings.doNotDisturb, badge: 0
+                    symbol: model.settings.doNotDisturb ? "moon.fill" : model.quietNow ? "moon.zzz.fill" : "moon",
+                    help: model.settings.doNotDisturb ? "Đang tắt thông báo — bấm để bật lại"
+                        : model.quietNow ? "Đang trong giờ yên lặng (Cài đặt › Tập trung)" : "Không làm phiền",
+                    active: model.isQuiet, badge: 0
                 ) {
                     model.settings.doNotDisturb.toggle()
+                }
+                if model.settings.lockEnabled {
+                    SidebarToolButton(symbol: "lock", help: "Khoá ngay (⌃⌘L)", active: false, badge: 0) { model.lock() }
                 }
                 SidebarToolButton(symbol: "gearshape", help: "Cài đặt (⌘,)", active: model.panel == .settings, badge: 0) {
                     model.panel = model.panel == .settings ? .web : .settings

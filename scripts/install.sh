@@ -17,5 +17,7 @@ fi
 
 rm -rf /Applications/ChatDock.app
 cp -R "$ROOT/build/ChatDock.app" /Applications/ChatDock.app
-open ${CHATDOCK_OPEN_ARGS:-} /Applications/ChatDock.app
+# CHATDOCK_OPEN_ARGS go to `open` (e.g. -g); CHATDOCK_APP_ARGS go to the app (e.g. -debugOpen settings:storage).
+# shellcheck disable=SC2086
+open ${CHATDOCK_OPEN_ARGS:-} /Applications/ChatDock.app ${CHATDOCK_APP_ARGS:+--args $CHATDOCK_APP_ARGS}
 echo "Installed /Applications/ChatDock.app"

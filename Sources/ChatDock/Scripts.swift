@@ -265,6 +265,7 @@ enum Scripts {
       let waCache = null;
       let waCacheAt = 0;
       let waCacheTitle = null;
+      let waCacheRows = -1;
 
       const counters = {
         zalo() {
@@ -319,9 +320,9 @@ enum Scripts {
 
         whatsapp() {
           // Reading the whole chat store is not free; only re-read when the title changes
-          // (WhatsApp updates it on new messages) or every 15 seconds.
-          const now = Date.now();
-          if (waCache != null && document.title === waCacheTitle && now - waCacheAt < 15000) return waCache;
+          // (WhatsApp updates it on new messages), the number of chats changes (the store is
+          // still filling in right after load) or every 15 seconds.
+          const fresh = waCache != null && document.title === waCacheTitle && Date.now() - waCacheAt < 15000;
           return new Promise((resolve) => {
             const fallback = () => resolve(fromTitle());
             if (!waDb) {
@@ -342,27 +343,42 @@ enum Scripts {
               return fallback();
             }
             try {
-              const query = waDb.transaction('chat', 'readonly').objectStore('chat').getAll();
-              query.onsuccess = () => {
-                let sum = 0;
-                const nowSeconds = Date.now() / 1000;
-                for (const chat of query.result || []) {
-                  // muteExpiration is a Unix time in seconds, -1 for "always"; an expired mute is 0 or in the past.
-                  const expiry = Number(chat.muteExpiration) || 0;
-                  const muted = expiry === -1 || expiry > nowSeconds || !!chat.isAutoMuted;
-                  if (chat.unreadCount > 0 && !chat.archive && !muted) sum += chat.unreadCount;
-                }
-                waCache = sum;
-                waCacheAt = Date.now();
-                waCacheTitle = document.title;
-                resolve(sum);
-              };
-              query.onerror = fallback;
+              const store = waDb.transaction('chat', 'readonly').objectStore('chat');
+              if (fresh) {
+                const rows = store.count();
+                rows.onsuccess = () => {
+                  if (rows.result === waCacheRows) { resolve(waCache); return; }
+                  readAll(store, resolve, fallback);
+                };
+                rows.onerror = fallback;
+                return;
+              }
+              readAll(store, resolve, fallback);
             } catch (_) {
               waDb = null;
               fallback();
             }
           });
+
+          function readAll(store, resolve, fallback) {
+            const query = store.getAll();
+            query.onsuccess = () => {
+              let sum = 0;
+              const nowSeconds = Date.now() / 1000;
+              for (const chat of query.result || []) {
+                // muteExpiration is a Unix time in seconds, -1 for "always"; an expired mute is 0 or in the past.
+                const expiry = Number(chat.muteExpiration) || 0;
+                const muted = expiry === -1 || expiry > nowSeconds || !!chat.isAutoMuted;
+                if (chat.unreadCount > 0 && !chat.archive && !muted) sum += chat.unreadCount;
+              }
+              waCache = sum;
+              waCacheAt = Date.now();
+              waCacheTitle = document.title;
+              waCacheRows = (query.result || []).length;
+              resolve(sum);
+            };
+            query.onerror = fallback;
+          }
         },
 
         title: fromTitle
