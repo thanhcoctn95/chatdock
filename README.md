@@ -21,6 +21,12 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 - Cài đặt chia mục: Chung, Tài khoản & dịch vụ, Lưu trữ (dung lượng dữ liệu/cache từng tài khoản,
   xoá cache, đăng xuất), Thông báo, Tập trung, Phím tắt, Quyền riêng tư, Khoá app, Giấy phép
   (miễn phí), Giới thiệu.
+- Nhóm làm việc: chia tài khoản thành nhóm (Bán hàng, Công việc…), chuyển nhóm ở đầu thanh bên hoặc
+  bằng ⌃⌘0…⌃⌘9. Chấm đỏ cho biết nhóm khác có tin chưa đọc.
+- Proxy HTTP/SOCKS5 riêng cho từng tài khoản (mật khẩu lưu trong Chuỗi khoá). WebRTC có thể chỉ đi
+  qua máy chủ trung gian để ẩn IP, hoặc chặn hẳn.
+- Phím tắt toàn cục để hiện/ẩn ChatDock từ mọi ứng dụng (Cài đặt › Phím tắt).
+- Tìm trong trang (⌘F, ⌘G / ⇧⌘G), kiểm tra chính tả và thay thế văn bản trong menu Sửa.
 - Chế độ "Ngủ khi không dùng" giúp tiết kiệm RAM. Đăng xuất từng tài khoản, chỉnh cỡ chữ (⌘= / ⌘-).
 - Hỗ trợ tải tệp về thư mục Tải về, chọn tệp để gửi, camera và micro khi gọi.
 
@@ -33,7 +39,8 @@ swift test               # test hộp thư (FTS5), nguồn tin nhắn, script đ
 ```
 
 Mở thẳng một màn hình để kiểm tra: `open /Applications/ChatDock.app --args -debugOpen settings:storage`
-(hoặc `add-service`, `inbox`, `palette`, `settings:<mục>`). Với `install.sh`, đặt
+(hoặc `add-service`, `inbox`, `palette`, `edit-account`, `find -debugFind <chữ>`, `settings:<mục>`).
+Thêm `-debugSupportDir /tmp/thu-muc` để chạy với một hồ sơ thử thay vì hồ sơ thật. Với `install.sh`, đặt
 `CHATDOCK_APP_ARGS="-debugOpen settings"` và `CHATDOCK_OPEN_ARGS=-g` để mở dưới nền.
 
 Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.

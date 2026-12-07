@@ -264,6 +264,60 @@ enum MediaAccess: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum ProxyKind: String, Codable, CaseIterable, Identifiable {
+    case http, socks5
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .http: "HTTP / HTTPS"
+        case .socks5: "SOCKS5"
+        }
+    }
+}
+
+/// The password is not stored here but in the Keychain, keyed by the account id.
+struct ProxySettings: Codable, Hashable {
+    var kind: ProxyKind = .http
+    var host = ""
+    var port = 8080
+    var username = ""
+
+    var isValid: Bool {
+        !host.trimmingCharacters(in: .whitespaces).isEmpty && (1...65535).contains(port)
+    }
+
+    var summary: String { "\(kind == .socks5 ? "SOCKS5" : "HTTP") \(host):\(port)" }
+}
+
+enum WebRTCPolicy: String, Codable, CaseIterable, Identifiable {
+    case normal
+    /// Calls only go through the service's relay servers, so peers never see this Mac's IP.
+    case relayOnly
+    case disabled
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .normal: "Bình thường"
+        case .relayOnly: "Chỉ qua máy chủ trung gian (ẩn IP)"
+        case .disabled: "Chặn hoàn toàn (không gọi được)"
+        }
+    }
+}
+
+struct Workspace: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var symbol = "square.grid.2x2"
+
+    static let symbols = [
+        "square.grid.2x2", "briefcase", "house", "cart", "person.2", "star", "heart", "bolt", "leaf", "flag",
+    ]
+}
+
 struct Account: Codable, Identifiable, Hashable {
     var id: UUID
     var serviceID: String
@@ -276,6 +330,9 @@ struct Account: Codable, Identifiable, Hashable {
     var mediaAccess: MediaAccess
     /// Replaces the service's start page ("Đặt trang này làm trang chủ").
     var homeURL: String?
+    var proxy: ProxySettings?
+    var webRTC: WebRTCPolicy = .normal
+    var workspaceID: UUID?
 
     init(
         id: UUID = UUID(), serviceID: String, name: String, customURL: String? = nil,
@@ -307,6 +364,14 @@ struct Account: Codable, Identifiable, Hashable {
         zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
         mediaAccess = try c.decodeIfPresent(MediaAccess.self, forKey: .mediaAccess) ?? .ask
         homeURL = try c.decodeIfPresent(String.self, forKey: .homeURL)
+        proxy = try c.decodeIfPresent(ProxySettings.self, forKey: .proxy)
+        webRTC = try c.decodeIfPresent(WebRTCPolicy.self, forKey: .webRTC) ?? .normal
+        workspaceID = try c.decodeIfPresent(UUID.self, forKey: .workspaceID)
+    }
+
+    /// Changing these needs a fresh web view: WebKit reads them only when the page is created.
+    func needsNewSession(comparedTo old: Account) -> Bool {
+        proxy != old.proxy || webRTC != old.webRTC
     }
 
     var service: ServiceDefinition { ServiceCatalog.find(serviceID) }
@@ -362,6 +427,8 @@ struct AppSettings: Codable, Equatable {
     /// Lock after this many minutes without using ChatDock; 0 = only lock manually.
     var autoLockMinutes = 15
     var lockWithScreen = true
+    /// Shows or hides ChatDock from any app; nil = off.
+    var globalHotKey: HotKeyCombo?
 
     init() {}
 
@@ -402,6 +469,7 @@ struct AppSettings: Codable, Equatable {
         lockEnabled = try c.decodeIfPresent(Bool.self, forKey: .lockEnabled) ?? false
         autoLockMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 15
         lockWithScreen = try c.decodeIfPresent(Bool.self, forKey: .lockWithScreen) ?? true
+        globalHotKey = try c.decodeIfPresent(HotKeyCombo.self, forKey: .globalHotKey)
     }
 }
 
@@ -411,6 +479,9 @@ struct Profile: Codable {
     var selectedID: UUID?
     /// Data stores of deleted accounts that WebKit refused to remove while still in use.
     var pendingStoreRemovals: [UUID] = []
+    var workspaces: [Workspace] = []
+    /// nil = every account.
+    var currentWorkspaceID: UUID?
 
     init() {}
 
@@ -420,6 +491,14 @@ struct Profile: Codable {
         settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
         selectedID = try c.decodeIfPresent(UUID.self, forKey: .selectedID)
         pendingStoreRemovals = try c.decodeIfPresent([UUID].self, forKey: .pendingStoreRemovals) ?? []
+        workspaces = try c.decodeIfPresent([Workspace].self, forKey: .workspaces) ?? []
+        currentWorkspaceID = try c.decodeIfPresent(UUID.self, forKey: .currentWorkspaceID)
+    }
+
+    /// Accounts shown in the sidebar for a workspace; a missing workspace shows everything.
+    static func accounts(_ accounts: [Account], in workspace: UUID?, of workspaces: [Workspace]) -> [Account] {
+        guard let workspace, workspaces.contains(where: { $0.id == workspace }) else { return accounts }
+        return accounts.filter { $0.workspaceID == workspace }
     }
 }
 
@@ -431,7 +510,12 @@ struct AppPaths {
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        support = base.appendingPathComponent("ChatDock", isDirectory: true)
+        // `-debugSupportDir /tmp/x` runs QA against a throwaway profile instead of the real one.
+        if let debug = UserDefaults.standard.string(forKey: "debugSupportDir"), !debug.isEmpty {
+            support = URL(fileURLWithPath: debug, isDirectory: true)
+        } else {
+            support = base.appendingPathComponent("ChatDock", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
     }
 }

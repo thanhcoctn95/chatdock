@@ -121,3 +121,60 @@ extension Date {
         return formatted(style)
     }
 }
+
+/// Click, then press a key combination; Esc cancels, Delete clears.
+struct HotKeyRecorder: View {
+    @Binding var combo: HotKeyCombo?
+    @State private var recording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                recording ? stop() : start()
+            } label: {
+                Text(recording ? "Nhấn tổ hợp phím…" : combo?.display ?? "Chưa đặt")
+                    .font(combo == nil || recording ? .body : .body.monospaced())
+                    .foregroundStyle(recording ? Color.accentColor : combo == nil ? .secondary : .primary)
+                    .frame(minWidth: 120)
+            }
+            if combo != nil, !recording {
+                Button {
+                    combo = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Xoá phím tắt")
+            }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func start() {
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            switch Int(event.keyCode) {
+            case 53: // Esc
+                stop()
+            case 51, 117: // Delete, Forward Delete
+                combo = nil
+                stop()
+            default:
+                if let recorded = HotKeyCombo(event: event) {
+                    combo = recorded
+                    stop()
+                } else {
+                    NSSound.beep()
+                }
+            }
+            return nil
+        }
+    }
+
+    private func stop() {
+        recording = false
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+}

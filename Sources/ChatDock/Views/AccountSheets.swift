@@ -253,10 +253,23 @@ struct AccountEditView: View {
     @State private var account: Account
     @State private var url: String
     @State private var confirmSignOut = false
+    @State private var useProxy: Bool
+    @State private var proxy: ProxySettings
+    @State private var proxyPassword = ""
+    @State private var portText: String
 
     init(account: Account) {
         _account = State(initialValue: account)
         _url = State(initialValue: account.customURL ?? "")
+        _useProxy = State(initialValue: account.proxy != nil)
+        _proxy = State(initialValue: account.proxy ?? ProxySettings())
+        _portText = State(initialValue: String(account.proxy?.port ?? 8080))
+    }
+
+    private var proxyReady: Bool {
+        var candidate = proxy
+        candidate.port = Int(portText) ?? 0
+        return !useProxy || candidate.isValid
     }
 
     private var zoomLevels: [Double] { [0.75, 0.85, 0.9, 1, 1.1, 1.25, 1.5] }
@@ -272,28 +285,56 @@ struct AccountEditView: View {
             }
 
             Form {
-                TextField("Tên hiển thị", text: $account.name)
-                if account.service.isCustom {
-                    TextField("Địa chỉ trang web", text: $url)
-                }
-                Toggle("Thông báo", isOn: $account.notificationsEnabled)
-                Toggle("Hiện số tin chưa đọc", isOn: $account.showBadge)
-                Picker("Chế độ chạy", selection: $account.sleepPolicy) {
-                    ForEach(SleepPolicy.allCases) { Text($0.label).tag($0) }
-                }
-                Picker("Camera và micro", selection: $account.mediaAccess) {
-                    ForEach(MediaAccess.allCases) { Text($0.label).tag($0) }
-                }
-                Picker("Cỡ chữ trang", selection: $account.zoom) {
-                    ForEach(zoomLevels, id: \.self) { Text("\(Int(($0 * 100).rounded()))%").tag($0) }
-                    if !zoomLevels.contains(account.zoom) {
-                        Text("\(Int((account.zoom * 100).rounded()))%").tag(account.zoom)
+                Section {
+                    TextField("Tên hiển thị", text: $account.name)
+                    if account.service.isCustom {
+                        TextField("Địa chỉ trang web", text: $url)
                     }
+                    Picker("Nhóm làm việc", selection: $account.workspaceID) {
+                        Text("Không thuộc nhóm").tag(UUID?.none)
+                        ForEach(model.workspaces) { Text($0.name).tag(UUID?.some($0.id)) }
+                    }
+                    Toggle("Thông báo", isOn: $account.notificationsEnabled)
+                    Toggle("Hiện số tin chưa đọc", isOn: $account.showBadge)
+                    Picker("Chế độ chạy", selection: $account.sleepPolicy) {
+                        ForEach(SleepPolicy.allCases) { Text($0.label).tag($0) }
+                    }
+                    Picker("Camera và micro", selection: $account.mediaAccess) {
+                        ForEach(MediaAccess.allCases) { Text($0.label).tag($0) }
+                    }
+                    Picker("Cỡ chữ trang", selection: $account.zoom) {
+                        ForEach(zoomLevels, id: \.self) { Text("\(Int(($0 * 100).rounded()))%").tag($0) }
+                        if !zoomLevels.contains(account.zoom) {
+                            Text("\(Int((account.zoom * 100).rounded()))%").tag(account.zoom)
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle("Dùng proxy riêng cho tài khoản này", isOn: $useProxy)
+                    if useProxy {
+                        Picker("Loại", selection: $proxy.kind) {
+                            ForEach(ProxyKind.allCases) { Text($0.label).tag($0) }
+                        }
+                        TextField("Máy chủ", text: $proxy.host, prompt: Text("ví dụ 203.0.113.5"))
+                        TextField("Cổng", text: $portText, prompt: Text("8080"))
+                        TextField("Tên đăng nhập", text: $proxy.username, prompt: Text("không bắt buộc"))
+                        SecureField("Mật khẩu", text: $proxyPassword, prompt: Text("không bắt buộc"))
+                    }
+                    Picker("WebRTC (gọi thoại, video)", selection: $account.webRTC) {
+                        ForEach(WebRTCPolicy.allCases) { Text($0.label).tag($0) }
+                    }
+                } header: {
+                    Text("Mạng")
+                } footer: {
+                    Text("Proxy không kết nối được thì trang báo lỗi, không tự đi thẳng ra mạng. Mật khẩu lưu trong Chuỗi khoá của macOS. Đổi mục này sẽ tải lại tài khoản.")
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(height: account.service.isCustom ? 340 : 300)
+            .frame(height: 480)
 
             HStack {
                 Button("Đăng xuất…", role: .destructive) { confirmSignOut = true }
@@ -304,25 +345,18 @@ struct AccountEditView: View {
                 Spacer()
                 Button("Huỷ") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Lưu") {
-                    let edited = account
-                    let newURL = AddAccountView.normalize(url)
-                    model.update(account.id) { stored in
-                        stored.name = edited.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? stored.name : edited.name
-                        stored.notificationsEnabled = edited.notificationsEnabled
-                        stored.showBadge = edited.showBadge
-                        stored.sleepPolicy = edited.sleepPolicy
-                        stored.zoom = edited.zoom
-                        stored.mediaAccess = edited.mediaAccess
-                        if stored.service.isCustom, let newURL { stored.customURL = newURL }
-                    }
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
+                Button("Lưu", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!proxyReady)
             }
         }
         .padding(24)
-        .frame(width: 520)
+        .frame(width: 560)
+        .onAppear {
+            if account.proxy?.username.isEmpty == false {
+                proxyPassword = ProxyKeychain.password(for: account.id) ?? ""
+            }
+        }
         .confirmationDialog("Đăng xuất “\(account.name)”?", isPresented: $confirmSignOut) {
             Button("Đăng xuất và xoá cookie", role: .destructive) {
                 model.signOut(account.id)
@@ -331,5 +365,45 @@ struct AccountEditView: View {
         } message: {
             Text("Toàn bộ cookie và dữ liệu trang của riêng tài khoản này bị xoá. Các tài khoản khác không bị ảnh hưởng.")
         }
+    }
+
+    private func save() {
+        let edited = account
+        let newURL = AddAccountView.normalize(url)
+        var newProxy: ProxySettings?
+        if useProxy {
+            var value = proxy
+            value.host = value.host.trimmingCharacters(in: .whitespaces)
+            value.username = value.username.trimmingCharacters(in: .whitespaces)
+            value.port = Int(portText) ?? value.port
+            newProxy = value
+        }
+        let passwordToStore = newProxy?.username.isEmpty == false ? proxyPassword : nil
+        let oldPassword = ProxyKeychain.password(for: account.id)
+        if passwordToStore != oldPassword, !ProxyKeychain.setPassword(passwordToStore, for: account.id) {
+            model.log.write("proxy.keychain.failed", ["account": account.id.uuidString])
+        }
+        let passwordChanged = (passwordToStore ?? "") != (oldPassword ?? "")
+        let before = model.account(account.id)
+        model.update(account.id) { stored in
+            stored.name = edited.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? stored.name : edited.name
+            stored.notificationsEnabled = edited.notificationsEnabled
+            stored.showBadge = edited.showBadge
+            stored.sleepPolicy = edited.sleepPolicy
+            stored.zoom = edited.zoom
+            stored.mediaAccess = edited.mediaAccess
+            stored.webRTC = edited.webRTC
+            stored.proxy = newProxy
+            if stored.service.isCustom, let newURL { stored.customURL = newURL }
+        }
+        if edited.workspaceID != model.account(account.id)?.workspaceID {
+            model.setWorkspace(edited.workspaceID, for: account.id)
+        }
+        // A new password alone does not change the profile, but the page must reconnect with it.
+        if passwordChanged, newProxy != nil, let before, let after = model.account(account.id),
+           !after.needsNewSession(comparedTo: before) {
+            model.restartSessionIfAwake(account.id)
+        }
+        dismiss()
     }
 }

@@ -23,6 +23,15 @@ struct ContentView: View {
                 case .web: EmptyView()
                 }
 
+                if model.findVisible, model.panel == .web {
+                    HStack {
+                        Spacer()
+                        FindBar()
+                    }
+                    .padding(.top, 8)
+                    .padding(.trailing, 14)
+                }
+
                 if model.settings.blurWhenInactive, !model.appActive, !model.locked {
                     PrivacyCover()
                 }
@@ -138,6 +147,45 @@ private struct LockScreen: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .contentShape(Rectangle())
         .onAppear { if NSApp.isActive { model.unlock() } }
+    }
+}
+
+/// ⌘F: searches the open page with WebKit's own find, which highlights and scrolls to the match.
+private struct FindBar: View {
+    @EnvironmentObject private var model: AppModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Tìm trong trang", text: $model.findQuery)
+                .textFieldStyle(.plain)
+                .frame(width: 200)
+                .focused($focused)
+                .onSubmit { model.find(backwards: NSEvent.modifierFlags.contains(.shift)) }
+                .onChange(of: model.findQuery) { model.findQueryChanged() }
+            if model.findMatched == false {
+                Text("Không thấy").font(.caption).foregroundStyle(.red)
+            }
+            Divider().frame(height: 16)
+            Button { model.find(backwards: true) } label: { Image(systemName: "chevron.up") }
+                .help("Kết quả trước (⇧⌘G)")
+                .disabled(model.findQuery.isEmpty)
+            Button { model.find() } label: { Image(systemName: "chevron.down") }
+                .help("Kết quả tiếp theo (⌘G)")
+                .disabled(model.findQuery.isEmpty)
+            Button { model.closeFind() } label: { Image(systemName: "xmark") }
+                .help("Đóng (Esc)")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.25)))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+        .onAppear { focused = true }
+        .onChange(of: model.findFocusRequest) { focused = true }
+        .onKeyPress(.escape) { model.closeFind(); return .handled }
     }
 }
 

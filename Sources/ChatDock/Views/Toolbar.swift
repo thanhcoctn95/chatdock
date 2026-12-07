@@ -123,9 +123,44 @@ struct AccountActionItems: View {
             }
         }
         Divider()
+        WorkspaceMenu(model: model, account: account)
         Button("Nhân bản (đăng nhập tài khoản khác)") { model.duplicate(account.id) }
         Button("Cài đặt tài khoản…") { model.editingAccount = account }
         Button("Xoá khỏi ChatDock…", role: .destructive) { model.pendingDelete = account }
+    }
+}
+
+/// "Nhóm" submenu: move an account to a workspace.
+struct WorkspaceMenu: View {
+    @ObservedObject var model: AppModel
+    let account: Account
+
+    var body: some View {
+        Menu("Nhóm làm việc") {
+            Button {
+                model.setWorkspace(nil, for: account.id)
+            } label: {
+                if account.workspaceID == nil || model.workspace(account.workspaceID) == nil {
+                    Label("Không thuộc nhóm", systemImage: "checkmark")
+                } else {
+                    Text("Không thuộc nhóm")
+                }
+            }
+            if !model.workspaces.isEmpty { Divider() }
+            ForEach(model.workspaces) { workspace in
+                Button {
+                    model.setWorkspace(workspace.id, for: account.id)
+                } label: {
+                    if account.workspaceID == workspace.id {
+                        Label(workspace.name, systemImage: "checkmark")
+                    } else {
+                        Text(workspace.name)
+                    }
+                }
+            }
+            Divider()
+            Button("Nhóm mới…") { model.promptNewWorkspace(moving: account.id) }
+        }
     }
 }
 
@@ -259,14 +294,31 @@ struct CommandPalette: View {
     }
 
     private var commands: [Command] {
-        var list: [Command] = model.accounts.enumerated().map { index, account in
-            Command(
-                id: "account-\(account.id)", title: account.name,
-                detail: account.service.isCustom ? (account.defaultURL.host ?? "") : account.service.name,
-                shortcut: index < 9 ? "⌘\(index + 1)" : "", account: account,
+        let visible = model.visibleAccounts
+        var list: [Command] = model.accounts.map { account in
+            let index = visible.firstIndex { $0.id == account.id }
+            var detail = account.service.isCustom ? (account.defaultURL.host ?? "") : account.service.name
+            if let workspace = model.workspace(account.workspaceID) { detail += " · \(workspace.name)" }
+            return Command(
+                id: "account-\(account.id)", title: account.name, detail: detail,
+                shortcut: index.map { $0 < 9 ? "⌘\($0 + 1)" : "" } ?? "", account: account,
                 badge: account.showBadge ? model.unread[account.id] ?? 0 : 0
             ) { model.showMainWindow(); model.select(account.id) }
         }
+        if !model.workspaces.isEmpty {
+            list.append(Command(id: "workspace-all", title: "Nhóm: Tất cả tài khoản", shortcut: "⌃⌘0", symbol: "square.stack",
+                                badge: model.totalUnread) { model.selectWorkspace(nil) })
+            for (index, workspace) in model.workspaces.enumerated() {
+                list.append(Command(
+                    id: "workspace-\(workspace.id)", title: "Nhóm: \(workspace.name)",
+                    shortcut: index < 9 ? "⌃⌘\(index + 1)" : "", symbol: workspace.symbol,
+                    badge: model.unread(inWorkspace: workspace.id)
+                ) { model.selectWorkspace(workspace.id) })
+            }
+        }
+        list.append(Command(id: "workspace-new", title: "Tạo nhóm làm việc…", symbol: "folder.badge.plus") {
+            model.promptNewWorkspace(moving: nil)
+        })
         list.append(Command(id: "add", title: "Thêm dịch vụ…", shortcut: "⌘N", symbol: "plus") { model.showingAddAccount = true })
         list.append(Command(id: "inbox", title: "Hộp thư thông báo", shortcut: "⇧⌘I", symbol: "tray.full") { model.panel = .inbox })
         list.append(Command(
@@ -291,6 +343,9 @@ struct CommandPalette: View {
         if let account = model.selectedAccount {
             let name = account.name
             list.append(Command(id: "reload", title: "Tải lại \(name)", shortcut: "⌘R", symbol: "arrow.clockwise") { model.reload(account.id) })
+            if model.awake.contains(account.id) {
+                list.append(Command(id: "find", title: "Tìm trong trang \(name)", shortcut: "⌘F", symbol: "text.magnifyingglass") { model.showFind() })
+            }
             list.append(Command(id: "home", title: "Về trang chủ của \(name)", symbol: "house") { model.goHome(account.id) })
             if model.awake.contains(account.id) {
                 list.append(Command(id: "sleep", title: "Cho \(name) ngủ", symbol: "moon.zzz") { model.requestSleep(account.id) })

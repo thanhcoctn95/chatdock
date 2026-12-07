@@ -35,13 +35,22 @@ final class WebSession: NSObject {
         self.model = model
 
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: account.id)
+        let store = WKWebsiteDataStore(forIdentifier: account.id)
+        store.proxyConfigurations = ProxyFactory.configurations(
+            for: account.proxy, password: account.proxy?.username.isEmpty == false ? ProxyKeychain.password(for: account.id) : nil
+        )
+        config.websiteDataStore = store
         config.applicationNameForUserAgent = Scripts.applicationNameForUserAgent
         // Leaves WebKit's popup blocker on: window.open only works from a real click.
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = config.userContentController
+        if let webRTC = Scripts.webRTC(account.webRTC) {
+            controller.addUserScript(WKUserScript(
+                source: webRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+            ))
+        }
         controller.addUserScript(WKUserScript(
             source: Scripts.pageShim, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
         ))

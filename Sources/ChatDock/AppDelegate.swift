@@ -55,9 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.window = window
 
         buildMainMenu()
-        model.$accounts
+        Publishers.CombineLatest3(model.$accounts, model.$workspaces, model.$currentWorkspaceID)
             .receive(on: RunLoop.main)
-            .sink { [weak self] accounts in self?.rebuildAccountMenu(accounts) }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.rebuildAccountMenu(self.model.visibleAccounts)
+            }
             .store(in: &cancellables)
 
         model.bootstrap()
@@ -67,7 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openPanelFromLaunchArgument()
     }
 
-    /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette` for screenshots and QA.
+    /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette|edit-account|find`
+    /// (find also takes `-debugFind <text>`) for screenshots and QA.
     private func openPanelFromLaunchArgument() {
         let value = UserDefaults.standard.string(forKey: "debugOpen") ?? ""
         if value.hasPrefix("settings:"), let section = SettingsSection(rawValue: String(value.dropFirst(9))) {
@@ -80,6 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "settings": model.panel = .settings
         case "inbox": model.panel = .inbox
         case "palette": model.showingPalette = true
+        case "edit-account": model.editingAccount = model.selectedAccount
+        case "find":
+            model.findQuery = UserDefaults.standard.string(forKey: "debugFind") ?? ""
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [model] in
+                model.showFind()
+                model.find()
+            }
         default: break
         }
     }
@@ -174,6 +185,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.select(index: sender.tag)
     }
 
+    @objc func selectWorkspace(_ sender: NSMenuItem) {
+        guard !model.locked else { return }
+        model.showMainWindow()
+        model.selectWorkspace(model.workspaces.indices.contains(sender.tag) ? model.workspaces[sender.tag].id : nil)
+    }
+
+    @objc func showFind(_ sender: Any?) { model.showFind() }
+    @objc func findNext(_ sender: Any?) { model.findQuery.isEmpty ? model.showFind() : model.find() }
+    @objc func findPrevious(_ sender: Any?) { model.findQuery.isEmpty ? model.showFind() : model.find(backwards: true) }
+
     // MARK: Menu
 
     private func item(_ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
@@ -207,6 +228,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(item("Dán", #selector(NSText.paste(_:)), "v"))
         edit.addItem(item("Dán và khớp kiểu", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .option, .shift]))
         edit.addItem(item("Chọn tất cả", #selector(NSText.selectAll(_:)), "a"))
+        edit.addItem(.separator())
+
+        let find = NSMenu(title: "Tìm")
+        find.addItem(item("Tìm trong trang…", #selector(showFind(_:)), "f"))
+        find.addItem(item("Tìm tiếp", #selector(findNext(_:)), "g"))
+        find.addItem(item("Tìm trước", #selector(findPrevious(_:)), "g", [.command, .shift]))
+        edit.addItem(submenu(find))
+
+        // Standard AppKit actions: WKWebView answers them for the text field being typed in.
+        let spelling = NSMenu(title: "Chính tả và ngữ pháp")
+        spelling.addItem(item("Hiện Chính tả và ngữ pháp", #selector(NSText.showGuessPanel(_:)), ":"))
+        spelling.addItem(item("Kiểm tra tài liệu ngay", #selector(NSText.checkSpelling(_:)), ";"))
+        spelling.addItem(.separator())
+        spelling.addItem(item("Kiểm tra chính tả khi nhập", #selector(NSTextView.toggleContinuousSpellChecking(_:))))
+        spelling.addItem(item("Kiểm tra ngữ pháp với chính tả", #selector(NSTextView.toggleGrammarChecking(_:))))
+        spelling.addItem(item("Tự động sửa lỗi chính tả", #selector(NSTextView.toggleAutomaticSpellingCorrection(_:))))
+        edit.addItem(submenu(spelling))
+
+        let substitutions = NSMenu(title: "Thay thế")
+        substitutions.addItem(item("Hiện Thay thế", #selector(NSTextView.orderFrontSubstitutionsPanel(_:))))
+        substitutions.addItem(.separator())
+        substitutions.addItem(item("Ngoặc kép thông minh", #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:))))
+        substitutions.addItem(item("Gạch ngang thông minh", #selector(NSTextView.toggleAutomaticDashSubstitution(_:))))
+        substitutions.addItem(item("Thay thế văn bản", #selector(NSTextView.toggleAutomaticTextReplacement(_:))))
+        edit.addItem(submenu(substitutions))
+
+        edit.addItem(.separator())
+        edit.addItem(item("Biểu tượng & Ký hiệu", #selector(NSApplication.orderFrontCharacterPalette(_:)), " ", [.command, .control]))
         add(edit, to: main)
 
         let view = NSMenu(title: "Xem")
@@ -229,7 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         add(view, to: main)
 
         add(accountMenu, to: main)
-        rebuildAccountMenu(model.accounts)
+        rebuildAccountMenu(model.visibleAccounts)
 
         let windowMenu = NSMenu(title: "Cửa sổ")
         windowMenu.addItem(item("Thu nhỏ", #selector(NSWindow.performMiniaturize(_:)), "m"))
@@ -244,9 +293,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func add(_ menu: NSMenu, to main: NSMenu) {
+        main.addItem(submenu(menu))
+    }
+
+    private func submenu(_ menu: NSMenu) -> NSMenuItem {
         let holder = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
         holder.submenu = menu
-        main.addItem(holder)
+        return holder
     }
 
     private func rebuildAccountMenu(_ accounts: [Account]) {
@@ -261,6 +314,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
         accountMenu.addItem(item("Tài khoản trước", #selector(previousAccount(_:)), up, [.command, .option]))
         accountMenu.addItem(item("Tài khoản tiếp theo", #selector(nextAccount(_:)), down, [.command, .option]))
+        if !model.workspaces.isEmpty {
+            accountMenu.addItem(.separator())
+            let all = item("Tất cả tài khoản", #selector(selectWorkspace(_:)), "0", [.command, .control])
+            all.tag = -1
+            all.state = model.currentWorkspaceID == nil ? .on : .off
+            accountMenu.addItem(all)
+            for (index, workspace) in model.workspaces.enumerated() {
+                let entry = item("Nhóm: \(workspace.name)", #selector(selectWorkspace(_:)),
+                                 index < 9 ? "\(index + 1)" : "", [.command, .control])
+                entry.tag = index
+                entry.state = model.currentWorkspaceID == workspace.id ? .on : .off
+                accountMenu.addItem(entry)
+            }
+        }
         guard !accounts.isEmpty else { return }
         accountMenu.addItem(.separator())
         for (index, account) in accounts.enumerated() {

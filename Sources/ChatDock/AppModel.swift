@@ -26,11 +26,27 @@ final class AppModel: ObservableObject {
             }
             if !settings.lockEnabled, locked { setLocked(false) }
             if settings.blurWhenInactive != oldValue.blurWhenInactive { updateActivity() }
+            if settings.globalHotKey != oldValue.globalHotKey { registerHotKey() }
         }
     }
+    @Published private(set) var workspaces: [Workspace] = []
+    /// nil = every account.
+    @Published private(set) var currentWorkspaceID: UUID?
+    /// Set when the global shortcut could not be registered (another app owns it).
+    @Published private(set) var hotKeyConflict = false
+    @Published var findVisible = false
+    @Published var findQuery = ""
+    /// Result of the last search: nil before searching.
+    @Published private(set) var findMatched: Bool?
+    /// Bumped to move keyboard focus into the find field.
+    @Published private(set) var findFocusRequest = 0
     @Published private(set) var selectedID: UUID?
     @Published var panel: Panel = .web {
-        didSet { if panel != oldValue { updateActivity() } }
+        didSet {
+            guard panel != oldValue else { return }
+            if panel != .web { findVisible = false; findMatched = nil }
+            updateActivity()
+        }
     }
     @Published private(set) var unread: [UUID: Int] = [:]
     @Published private(set) var awake: Set<UUID> = []
@@ -64,6 +80,7 @@ final class AppModel: ObservableObject {
     private var lastInteraction = Date()
     private var interactionMonitor: Any?
     private var unlocking = false
+    private var hotKey: GlobalHotKey?
 
     private init() {
         log = DiagnosticsLog(url: paths.diagnostics)
@@ -92,6 +109,8 @@ final class AppModel: ObservableObject {
 
         if settings.lockEnabled { setLocked(true) }
         refreshQuietHours()
+        hotKey = GlobalHotKey { [weak self] in self?.toggleFromHotKey() }
+        registerHotKey()
         sleepTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.sleepIdleAccounts()
@@ -180,12 +199,15 @@ final class AppModel: ObservableObject {
         guard updated != old else { return }
         accounts[index] = updated
         saveProfile()
-        if let session = sessions[id] {
+        if sessions[id] != nil, updated.needsNewSession(comparedTo: old) {
+            restartSession(id)
+        } else if let session = sessions[id] {
             session.mediaAccess = updated.mediaAccess
             session.allowedDomains = updated.allowedDomains
             if updated.zoom != old.zoom { session.setZoom(updated.zoom) }
             if updated.defaultURL != old.defaultURL { session.load(updated.startURL) }
         }
+        if updated.workspaceID != old.workspaceID { arrangeStack() }
         if !updated.notificationsEnabled { notifier.removeAll(accountID: id) }
         applyDockBadge()
         updateActivity()
@@ -209,6 +231,7 @@ final class AppModel: ObservableObject {
         }
         inbox.delete(account: id)
         notifier.removeAll(accountID: id)
+        ProxyKeychain.setPassword(nil, for: id)
         saveProfile()
         refreshInbox()
         log.write("account.removed", ["account": id.uuidString])
@@ -262,8 +285,12 @@ final class AppModel: ObservableObject {
     // MARK: Selection & sessions
 
     func select(_ id: UUID) {
-        guard account(id) != nil else { return }
+        guard let account = account(id) else { return }
+        if !visibleAccounts.contains(where: { $0.id == id }) {
+            currentWorkspaceID = workspaces.contains { $0.id == account.workspaceID } ? account.workspaceID : nil
+        }
         if let previous = selectedID, previous != id { sessions[previous]?.lastActive = Date() }
+        if selectedID != id { closeFind() }
         selectedID = id
         panel = .web
         saveProfile()
@@ -275,15 +302,173 @@ final class AppModel: ObservableObject {
         markSelectedRead()
     }
 
+    /// Position in the sidebar of the current workspace (⌘1…⌘9).
     func select(index: Int) {
-        guard accounts.indices.contains(index) else { return }
-        select(accounts[index].id)
+        let visible = visibleAccounts
+        guard visible.indices.contains(index) else { return }
+        select(visible[index].id)
     }
 
     func selectNeighbor(_ offset: Int) {
-        guard !accounts.isEmpty else { return }
-        let current = selectedID.flatMap { id in accounts.firstIndex { $0.id == id } } ?? 0
-        select(index: (current + offset + accounts.count) % accounts.count)
+        let visible = visibleAccounts
+        guard !visible.isEmpty else { return }
+        let current = selectedID.flatMap { id in visible.firstIndex { $0.id == id } } ?? 0
+        select(index: (current + offset + visible.count) % visible.count)
+    }
+
+    func restartSessionIfAwake(_ id: UUID) {
+        if sessions[id] != nil { restartSession(id) }
+    }
+
+    /// Tears the web view down and builds a new one, for options WebKit only reads at creation.
+    private func restartSession(_ id: UUID) {
+        let wasSelected = selectedID == id
+        sleep(id)
+        wake(id)
+        if wasSelected { arrangeStack(); updateActivity() }
+        log.write("account.restarted", ["account": id.uuidString])
+    }
+
+    // MARK: Workspaces
+
+    var visibleAccounts: [Account] { Profile.accounts(accounts, in: currentWorkspaceID, of: workspaces) }
+    var currentWorkspace: Workspace? { workspaces.first { $0.id == currentWorkspaceID } }
+
+    func workspace(_ id: UUID?) -> Workspace? { workspaces.first { $0.id == id } }
+
+    func unread(inWorkspace id: UUID?) -> Int {
+        Profile.accounts(accounts, in: id, of: workspaces)
+            .filter(\.showBadge)
+            .reduce(0) { $0 + (unread[$1.id] ?? 0) }
+    }
+
+    func selectWorkspace(_ id: UUID?) {
+        currentWorkspaceID = workspaces.contains { $0.id == id } ? id : nil
+        saveProfile()
+        let visible = visibleAccounts
+        if let first = visible.first, !visible.contains(where: { $0.id == selectedID }) {
+            select(first.id)
+        }
+    }
+
+    @discardableResult
+    func addWorkspace(name: String, symbol: String = "square.grid.2x2") -> UUID {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspace = Workspace(name: trimmed.isEmpty ? "Nhóm \(workspaces.count + 1)" : trimmed, symbol: symbol)
+        workspaces.append(workspace)
+        saveProfile()
+        return workspace.id
+    }
+
+    func updateWorkspace(_ id: UUID, _ change: (inout Workspace) -> Void) {
+        guard let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        change(&workspaces[index])
+        if workspaces[index].name.trimmingCharacters(in: .whitespaces).isEmpty { workspaces[index].name = "Nhóm" }
+        saveProfile()
+    }
+
+    /// The accounts stay; they just no longer belong to a workspace.
+    func removeWorkspace(_ id: UUID) {
+        workspaces.removeAll { $0.id == id }
+        for index in accounts.indices where accounts[index].workspaceID == id { accounts[index].workspaceID = nil }
+        if currentWorkspaceID == id { currentWorkspaceID = nil }
+        saveProfile()
+    }
+
+    func moveWorkspace(_ id: UUID, by offset: Int) {
+        guard let index = workspaces.firstIndex(where: { $0.id == id }), workspaces.indices.contains(index + offset) else { return }
+        workspaces.swapAt(index, index + offset)
+        saveProfile()
+    }
+
+    /// Asks for a name, creates the workspace and optionally moves an account into it.
+    func promptNewWorkspace(moving accountID: UUID? = nil) {
+        let alert = NSAlert()
+        alert.messageText = "Nhóm làm việc mới"
+        alert.informativeText = "Ví dụ: Bán hàng, Công việc, Gia đình."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "Tên nhóm"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Tạo")
+        alert.addButton(withTitle: "Huỷ")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let id = addWorkspace(name: field.stringValue)
+        if let accountID { setWorkspace(id, for: accountID) }
+    }
+
+    /// Moves an account up or down among the accounts shown in the current workspace.
+    func moveVisible(_ id: UUID, by offset: Int) {
+        let visible = visibleAccounts
+        guard let position = visible.firstIndex(where: { $0.id == id }), visible.indices.contains(position + offset),
+              let from = accounts.firstIndex(where: { $0.id == id }),
+              let to = accounts.firstIndex(where: { $0.id == visible[position + offset].id })
+        else { return }
+        accounts.swapAt(from, to)
+        saveProfile()
+        arrangeStack()
+    }
+
+    func setWorkspace(_ workspaceID: UUID?, for accountID: UUID) {
+        update(accountID) { $0.workspaceID = workspaceID }
+        // Moving the open account out of the shown workspace follows it there.
+        if selectedID == accountID, currentWorkspaceID != nil, currentWorkspaceID != workspaceID {
+            currentWorkspaceID = workspaceID
+            saveProfile()
+        }
+    }
+
+    // MARK: Global shortcut
+
+    private func registerHotKey() {
+        guard let hotKey else { return }
+        hotKeyConflict = !hotKey.register(settings.globalHotKey)
+        if hotKeyConflict { log.write("hotkey.conflict", ["key": settings.globalHotKey?.display ?? ""]) }
+    }
+
+    private func toggleFromHotKey() {
+        if NSApp.isActive, let window, window.isVisible, window.isKeyWindow, !window.isMiniaturized {
+            NSApp.hide(nil)
+        } else {
+            if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+            showMainWindow()
+        }
+    }
+
+    // MARK: Find in page
+
+    func showFind() {
+        guard panel == .web, !locked, selectedSession != nil else { NSSound.beep(); return }
+        findVisible = true
+        findFocusRequest += 1
+    }
+
+    func find(backwards: Bool = false) {
+        guard let webView = selectedSession?.webView, !findQuery.isEmpty else {
+            findMatched = nil
+            return
+        }
+        if !findVisible { findVisible = true }
+        let configuration = WKFindConfiguration()
+        configuration.backwards = backwards
+        configuration.caseSensitive = false
+        configuration.wraps = true
+        let query = findQuery
+        webView.find(query, configuration: configuration) { [weak self] result in
+            guard let self, self.findQuery == query else { return }
+            self.findMatched = result.matchFound
+        }
+    }
+
+    func closeFind() {
+        guard findVisible || findMatched != nil else { return }
+        findVisible = false
+        findMatched = nil
+        focusSelected()
+    }
+
+    func findQueryChanged() {
+        if findQuery.isEmpty { findMatched = nil } else { find() }
     }
 
     func wake(_ id: UUID) {
@@ -354,6 +539,12 @@ final class AppModel: ObservableObject {
             notificationsEnabled: source.notificationsEnabled, showBadge: source.showBadge,
             sleepPolicy: source.sleepPolicy, zoom: source.zoom, mediaAccess: source.mediaAccess
         )
+        copy.proxy = source.proxy
+        copy.webRTC = source.webRTC
+        copy.workspaceID = source.workspaceID
+        if source.proxy != nil, let password = ProxyKeychain.password(for: source.id) {
+            ProxyKeychain.setPassword(password, for: copy.id)
+        }
         let names = Set(accounts.map(\.name))
         var number = 2
         while names.contains("\(source.name) \(number)") { number += 1 }
@@ -648,6 +839,8 @@ final class AppModel: ObservableObject {
             settings = profile.settings
             selectedID = profile.selectedID
             pendingStoreRemovals = profile.pendingStoreRemovals
+            workspaces = profile.workspaces
+            currentWorkspaceID = workspaces.contains { $0.id == profile.currentWorkspaceID } ? profile.currentWorkspaceID : nil
         } catch {
             log.write("profile.decode.failed", ["error": "\(error)"])
             try? FileManager.default.copyItem(at: paths.profile, to: paths.profile.appendingPathExtension("broken"))
@@ -660,6 +853,8 @@ final class AppModel: ObservableObject {
         profile.settings = settings
         profile.selectedID = selectedID
         profile.pendingStoreRemovals = pendingStoreRemovals
+        profile.workspaces = workspaces
+        profile.currentWorkspaceID = currentWorkspaceID
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(profile) else { return }

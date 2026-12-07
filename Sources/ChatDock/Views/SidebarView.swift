@@ -5,10 +5,17 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if !model.workspaces.isEmpty {
+                WorkspaceSwitcher()
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                Divider().padding(.horizontal, 14)
+            }
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 10) {
-                    ForEach(Array(model.accounts.enumerated()), id: \.element.id) { index, account in
-                        SidebarAccountButton(account: account, index: index)
+                    let visible = model.visibleAccounts
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, account in
+                        SidebarAccountButton(account: account, index: index, count: visible.count)
                     }
                     Button {
                         model.showingAddAccount = true
@@ -62,15 +69,74 @@ struct SidebarView: View {
     }
 }
 
+/// Top of the sidebar: which workspace's accounts are shown, with a dot when another
+/// workspace has unread messages.
+private struct WorkspaceSwitcher: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        let current = model.currentWorkspace
+        let elsewhere = model.totalUnread - model.unread(inWorkspace: model.currentWorkspaceID)
+        Menu {
+            Button {
+                model.selectWorkspace(nil)
+            } label: {
+                Label(label("Tất cả tài khoản", unread: model.totalUnread), systemImage: current == nil ? "checkmark" : "square.stack")
+            }
+            Divider()
+            ForEach(model.workspaces) { workspace in
+                Button {
+                    model.selectWorkspace(workspace.id)
+                } label: {
+                    Label(label(workspace.name, unread: model.unread(inWorkspace: workspace.id)),
+                          systemImage: current?.id == workspace.id ? "checkmark" : workspace.symbol)
+                }
+            }
+            Divider()
+            Button("Quản lý nhóm…") {
+                model.settingsSection = .accounts
+                model.panel = .settings
+            }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: current?.symbol ?? "square.stack")
+                    .font(.system(size: 15, weight: .medium))
+                    .overlay(alignment: .topTrailing) {
+                        if elsewhere > 0 {
+                            Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 6, y: -3)
+                        }
+                    }
+                Text(current?.name ?? "Tất cả")
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: 70)
+            }
+            .foregroundStyle(.secondary)
+            .frame(width: 72, height: 40)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(elsewhere > 0 ? "Nhóm làm việc · nhóm khác có \(elsewhere) tin chưa đọc" : "Nhóm làm việc (⌃⌘0…⌃⌘9)")
+    }
+
+    private func label(_ name: String, unread: Int) -> String {
+        unread > 0 ? "\(name) (\(unread))" : name
+    }
+}
+
 private struct SidebarAccountButton: View {
     @EnvironmentObject private var model: AppModel
     let account: Account
     let index: Int
+    let count: Int
 
     var body: some View {
         let selected = model.selectedID == account.id && model.panel == .web
         let asleep = !model.awake.contains(account.id)
-        let count = account.showBadge ? (model.unread[account.id] ?? 0) : 0
+        let badge = account.showBadge ? (model.unread[account.id] ?? 0) : 0
 
         Button {
             model.select(account.id)
@@ -80,7 +146,7 @@ private struct SidebarAccountButton: View {
                     .opacity(asleep ? 0.45 : 1)
                     .saturation(asleep ? 0.3 : 1)
                     .overlay(alignment: .topTrailing) {
-                        if count > 0 { CountBadge(count: count).offset(x: 8, y: -7) }
+                        if badge > 0 { CountBadge(count: badge).offset(x: 8, y: -7) }
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if asleep {
@@ -138,10 +204,10 @@ private struct SidebarAccountButton: View {
             set: { value in model.update(account.id) { $0.showBadge = value } }
         ))
         Divider()
-        Button("Di chuyển lên") { model.move(account.id, by: -1) }
+        Button("Di chuyển lên") { model.moveVisible(account.id, by: -1) }
             .disabled(index == 0)
-        Button("Di chuyển xuống") { model.move(account.id, by: 1) }
-            .disabled(index == model.accounts.count - 1)
+        Button("Di chuyển xuống") { model.moveVisible(account.id, by: 1) }
+            .disabled(index == count - 1)
         Divider()
         AccountActionItems(model: model, account: account)
     }

@@ -163,6 +163,20 @@ private struct AccountsSettings: View {
             } footer: {
                 Button("Thêm dịch vụ…") { model.showingAddAccount = true }
             }
+
+            Section {
+                if model.workspaces.isEmpty {
+                    Text("Chưa có nhóm. Nhóm giúp tách tài khoản công việc, bán hàng, cá nhân… thanh bên chỉ hiện tài khoản của nhóm đang chọn.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(model.workspaces.enumerated()), id: \.element.id) { index, workspace in
+                    WorkspaceRow(workspace: workspace, index: index)
+                }
+            } header: {
+                Text("Nhóm làm việc")
+            } footer: {
+                Button("Thêm nhóm") { model.addWorkspace(name: "") }
+            }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
@@ -170,10 +184,63 @@ private struct AccountsSettings: View {
 
     private func detail(_ account: Account) -> String {
         var parts = [account.service.isCustom ? (account.defaultURL.host ?? "") : account.service.name]
+        if let workspace = model.workspace(account.workspaceID) { parts.append(workspace.name) }
+        if let proxy = account.proxy { parts.append("Proxy \(proxy.summary)") }
         parts.append(model.awake.contains(account.id) ? "Đang chạy" : "Đang ngủ")
         parts.append(account.sleepPolicy == .smart ? "Tự ngủ" : "Luôn chạy")
         if !account.notificationsEnabled { parts.append("Tắt thông báo") }
         return parts.joined(separator: " · ")
+    }
+}
+
+private struct WorkspaceRow: View {
+    @EnvironmentObject private var model: AppModel
+    let workspace: Workspace
+    let index: Int
+    @State private var name = ""
+    @State private var confirmDelete = false
+
+    var body: some View {
+        let members = model.accounts.filter { $0.workspaceID == workspace.id }
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(Workspace.symbols, id: \.self) { symbol in
+                    Button { model.updateWorkspace(workspace.id) { $0.symbol = symbol } } label: { Image(systemName: symbol) }
+                }
+            } label: {
+                Image(systemName: workspace.symbol)
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Đổi biểu tượng")
+            TextField("Tên nhóm", text: $name)
+                .textFieldStyle(.plain)
+                .onSubmit(commit)
+                .onChange(of: name) { commit() }
+            Spacer()
+            Text(members.isEmpty ? "Trống" : "\(members.count) tài khoản").font(.caption).foregroundStyle(.secondary)
+            if index < 9 {
+                Text("⌃⌘\(index + 1)").font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Button { model.moveWorkspace(workspace.id, by: -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(index == 0).help("Di chuyển lên")
+            Button { model.moveWorkspace(workspace.id, by: 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(index == model.workspaces.count - 1).help("Di chuyển xuống")
+            Button { confirmDelete = true } label: { Image(systemName: "trash") }.help("Xoá nhóm")
+        }
+        .buttonStyle(.borderless)
+        .onAppear { name = workspace.name }
+        .confirmationDialog("Xoá nhóm “\(workspace.name)”?", isPresented: $confirmDelete) {
+            Button("Xoá nhóm", role: .destructive) { model.removeWorkspace(workspace.id) }
+        } message: {
+            Text("Các tài khoản trong nhóm vẫn được giữ lại, chỉ không còn thuộc nhóm nào.")
+        }
+    }
+
+    private func commit() {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed != workspace.name else { return }
+        model.updateWorkspace(workspace.id) { $0.name = trimmed }
     }
 }
 
@@ -448,13 +515,19 @@ private struct FocusSettings: View {
 }
 
 private struct ShortcutsSettings: View {
+    @EnvironmentObject private var model: AppModel
+
     private let groups: [(String, [(String, String)])] = [
         ("Tài khoản", [
-            ("⌘1 … ⌘9", "Chuyển tới tài khoản 1–9"),
+            ("⌘1 … ⌘9", "Chuyển tới tài khoản 1–9 của nhóm đang xem"),
             ("⌥⌘↑ / ⌥⌘↓", "Tài khoản trước / tiếp theo"),
             ("⌘J", "Tài khoản có tin chưa đọc tiếp theo"),
             ("⌘N", "Thêm dịch vụ"),
             ("⌥⌘E", "Cài đặt tài khoản đang mở"),
+        ]),
+        ("Nhóm làm việc", [
+            ("⌃⌘0", "Tất cả tài khoản"),
+            ("⌃⌘1 … ⌃⌘9", "Chuyển tới nhóm 1–9"),
         ]),
         ("Cửa sổ", [
             ("⌘K", "Bảng lệnh"),
@@ -470,11 +543,33 @@ private struct ShortcutsSettings: View {
             ("⇧⌘H", "Về trang chủ"),
             ("⌘[ / ⌘]", "Quay lại / Tiến tới"),
             ("⌘= / ⌘- / ⌘0", "Phóng to / Thu nhỏ / Cỡ thật"),
+            ("⌘F", "Tìm trong trang"),
+            ("⌘G / ⇧⌘G", "Kết quả tiếp theo / trước"),
+            ("⌘;", "Kiểm tra chính tả"),
         ]),
     ]
 
     var body: some View {
         Form {
+            Section {
+                LabeledContent("Hiện/ẩn ChatDock từ mọi ứng dụng") {
+                    HotKeyRecorder(combo: $model.settings.globalHotKey)
+                }
+            } header: {
+                Text("Phím tắt toàn cục")
+            } footer: {
+                Group {
+                    if model.hotKeyConflict, let combo = model.settings.globalHotKey {
+                        Text("\(combo.display) đang được ứng dụng khác dùng. Hãy chọn tổ hợp khác.")
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("Bấm ô bên phải rồi nhấn tổ hợp phím có ⌘, ⌥ hoặc ⌃. Esc để huỷ.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             ForEach(groups, id: \.0) { group in
                 Section(group.0) {
                     ForEach(group.1, id: \.0) { keys, action in
