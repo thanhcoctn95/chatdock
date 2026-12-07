@@ -19,6 +19,7 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/ChatDock" "$APP/Contents/MacOS/ChatDock"
+cp "$BIN_DIR/chatdock-mcp" "$APP/Contents/MacOS/chatdock-mcp"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp -R "$ROOT/Resources/vi.lproj" "$APP/Contents/Resources/"
 cp -R "$ROOT/Resources/ServiceIcons" "$APP/Contents/Resources/"
@@ -27,6 +28,8 @@ cp "$ROOT/CREDITS.md" "$APP/Contents/Resources/CREDITS.md"
 
 IDENTITY="${CHATDOCK_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application|Apple Development/ {print $2; exit}')}"
 IDENTITY="${IDENTITY:--}"
+# Nested executables are signed before the bundle that seals them.
+codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP/Contents/MacOS/chatdock-mcp"
 codesign --force --options runtime --timestamp=none \
   --entitlements "$ROOT/Resources/ChatDock.entitlements" \
   --sign "$IDENTITY" "$APP"

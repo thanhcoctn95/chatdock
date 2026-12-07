@@ -1,0 +1,335 @@
+import AppKit
+import Foundation
+
+// chatdock-mcp: a Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0).
+// Any MCP client can start it; it forwards tool calls to the running ChatDock app through the
+// app's private control socket.
+
+let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+let supportedProtocols = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
+// MARK: Output
+
+let outputLock = NSLock()
+
+func emit(_ object: [String: Any]) {
+    guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
+    data.append(0x0A)
+    outputLock.lock()
+    FileHandle.standardOutput.write(data)
+    outputLock.unlock()
+}
+
+func log(_ message: String) {
+    FileHandle.standardError.write(Data("chatdock-mcp: \(message)\n".utf8))
+}
+
+// MARK: Tools
+
+struct Tool {
+    let name: String
+    let method: String
+    let description: String
+    let properties: [String: [String: Any]]
+    let required: [String]
+    let readOnly: Bool
+    /// Tool argument name → control parameter name.
+    var rename: [String: String] = [:]
+}
+
+let accountProperty: [String: Any] = [
+    "type": "string",
+    "description": "Account name as shown in ChatDock (case and accents ignored), its id, or the service name when there is a single account of that service (e.g. \"Zalo\").",
+]
+
+let tools: [Tool] = [
+    Tool(name: "chatdock_status", method: "status",
+         description: "ChatDock overview: version, whether the app is locked, Do Not Disturb state, total unread count, number of accounts awake.",
+         properties: [:], required: [], readOnly: true),
+    Tool(name: "list_accounts", method: "accounts.list",
+         description: "List the chat accounts in ChatDock with their service, unread count, awake/asleep state and whether reading/sending messages is supported (`messaging`).",
+         properties: [:], required: [], readOnly: true),
+    Tool(name: "open_account", method: "account.open",
+         description: "Switch ChatDock to an account's tab. Set bring_to_front to also show the ChatDock window.",
+         properties: ["account": accountProperty, "bring_to_front": ["type": "boolean", "description": "Bring the ChatDock window to the front. Default false."]],
+         required: ["account"], readOnly: false, rename: ["bring_to_front": "bringToFront"]),
+    Tool(name: "wake_account", method: "account.wake",
+         description: "Load an account that is asleep so it receives messages again.",
+         properties: ["account": accountProperty], required: ["account"], readOnly: false),
+    Tool(name: "sleep_account", method: "account.sleep",
+         description: "Put an account to sleep to save memory. It stops receiving messages until woken. Refused during a call or a download.",
+         properties: ["account": accountProperty], required: ["account"], readOnly: false),
+    Tool(name: "reload_account", method: "account.reload",
+         description: "Reload an account's web page (use when it looks stuck or disconnected).",
+         properties: ["account": accountProperty], required: ["account"], readOnly: false),
+    Tool(name: "set_do_not_disturb", method: "doNotDisturb.set",
+         description: "Turn ChatDock's Do Not Disturb on or off. While on, ChatDock shows no notifications and plays no sounds.",
+         properties: ["mode": ["type": "string", "enum": ["off", "one_hour", "until_morning", "on"],
+                               "description": "off, one_hour (for one hour), until_morning (until 8:00 tomorrow) or on (until turned off)."]],
+         required: ["mode"], readOnly: false),
+    Tool(name: "search_notifications", method: "notifications.search",
+         description: "Search the message notifications ChatDock has received (its notification inbox), newest first. Works for every service, including ones without full message reading.",
+         properties: [
+            "query": ["type": "string", "description": "Text to look for in the sender or message (case and accents ignored). Empty for all."],
+            "account": accountProperty,
+            "unread_only": ["type": "boolean", "description": "Only notifications not yet marked read."],
+            "limit": ["type": "integer", "minimum": 1, "maximum": 200, "description": "Default 20."],
+         ],
+         required: [], readOnly: true, rename: ["unread_only": "unreadOnly"]),
+    Tool(name: "mark_notifications_read", method: "notifications.markRead",
+         description: "Mark notifications in ChatDock's inbox as read: given ids, all of one account, or all when neither is given. Does not affect the chat service itself.",
+         properties: [
+            "ids": ["type": "array", "items": ["type": "integer"], "description": "Notification ids from search_notifications."],
+            "account": accountProperty,
+         ],
+         required: [], readOnly: false),
+    Tool(name: "list_conversations", method: "conversations.list",
+         description: "List the recent conversations shown in an account's chat list (Zalo, Telegram, Messenger, WhatsApp), with unread counts and last message preview. Only conversations currently visible in the service's recent list are included.",
+         properties: [
+            "account": accountProperty,
+            "unread_only": ["type": "boolean", "description": "Only conversations with unread messages."],
+            "limit": ["type": "integer", "minimum": 1, "maximum": 200, "description": "Default 30."],
+         ],
+         required: ["account"], readOnly: true, rename: ["unread_only": "unreadOnly"]),
+    Tool(name: "read_messages", method: "messages.read",
+         description: "Read the latest messages of a conversation (Zalo, Telegram, Messenger, WhatsApp). Opening a conversation marks it as read in the service, like opening it by hand. Only messages the page has loaded are returned. Each message has `me` (sent by the user), `from`, `text` (media shown as [Hình ảnh], [Tệp] …), and `time`/`day` when the service shows them.",
+         properties: [
+            "account": accountProperty,
+            "conversation": ["type": "string", "description": "Conversation id or name from list_conversations. Special ids: \"saved\" (Telegram Saved Messages), \"cloud\" (Zalo My Cloud). Omit to read the conversation already open."],
+            "limit": ["type": "integer", "minimum": 1, "maximum": 200, "description": "Default 20."],
+         ],
+         required: ["account"], readOnly: true),
+    Tool(name: "send_message", method: "messages.send",
+         description: "Send a text message in a conversation (Zalo, Telegram, Messenger, WhatsApp). ChatDock first shows the user a confirmation dialog with the recipient and the exact text; nothing is sent unless the user clicks Send within 2 minutes. Returns sent=false if the user cancels. Plain text only, up to 4000 characters; line breaks are kept.",
+         properties: [
+            "account": accountProperty,
+            "conversation": ["type": "string", "description": "Conversation id or name from list_conversations (\"saved\" / \"cloud\" for the user's own notes)."],
+            "text": ["type": "string", "description": "Message text."],
+         ],
+         required: ["account", "conversation", "text"], readOnly: false),
+]
+
+func toolList() -> [[String: Any]] {
+    tools.map { tool in
+        var schema: [String: Any] = ["type": "object", "properties": tool.properties, "additionalProperties": false]
+        if !tool.required.isEmpty { schema["required"] = tool.required }
+        return [
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": schema,
+            "annotations": [
+                "readOnlyHint": tool.readOnly,
+                "destructiveHint": false,
+                "openWorldHint": tool.name == "send_message",
+            ],
+        ]
+    }
+}
+
+// MARK: Control socket
+
+enum ControlFailure: Error {
+    case unavailable(String)
+    case app(code: String, message: String)
+}
+
+let supportDirectory: URL = {
+    if let custom = ProcessInfo.processInfo.environment["CHATDOCK_SUPPORT_DIR"], !custom.isEmpty {
+        return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath)
+    }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ChatDock")
+}()
+
+let appBundleID = "vn.chatdock.ChatDock"
+let notReachable = "Không kết nối được ChatDock. Mở ChatDock và bật Cài đặt → Điều khiển bằng AI → “Cho phép trình AI điều khiển ChatDock”."
+
+func connectSocket(_ path: String) -> Int32? {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8)
+    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { close(fd); return nil }
+    withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+        buffer.copyBytes(from: bytes)
+        buffer[bytes.count] = 0
+    }
+    let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let result = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) }
+    }
+    if result != 0 { close(fd); return nil }
+    var noSigpipe: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, socklen_t(MemoryLayout<Int32>.size))
+    return fd
+}
+
+/// Connects to the app, starting it in the background when it is not running.
+func openConnection() throws -> Int32 {
+    let path = supportDirectory.appendingPathComponent("control.sock").path
+    if let fd = connectSocket(path) { return fd }
+    let running = !NSRunningApplication.runningApplications(withBundleIdentifier: appBundleID).isEmpty
+    if running { throw ControlFailure.unavailable(notReachable) }
+    guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleID) != nil else {
+        throw ControlFailure.unavailable("Chưa cài ChatDock trên máy này.")
+    }
+    let launcher = Process()
+    launcher.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    launcher.arguments = ["-g", "-b", appBundleID]
+    try? launcher.run()
+    launcher.waitUntilExit()
+    let deadline = Date().addingTimeInterval(30)
+    while Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.5)
+        if let fd = connectSocket(path) { return fd }
+    }
+    throw ControlFailure.unavailable(notReachable)
+}
+
+func readToken() throws -> String {
+    let url = supportDirectory.appendingPathComponent("control-token")
+    guard let token = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
+        throw ControlFailure.unavailable(notReachable)
+    }
+    return token
+}
+
+/// One request/response on a fresh connection. `timeout` covers the user's confirmation for sends.
+func control(_ method: String, _ params: [String: Any], timeout: TimeInterval) throws -> Any {
+    let fd = try openConnection()
+    defer { close(fd) }
+    var time = timeval(tv_sec: Int(timeout), tv_usec: 0)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &time, socklen_t(MemoryLayout<timeval>.size))
+    let request: [String: Any] = ["id": 1, "token": try readToken(), "method": method, "params": params]
+    var data = try JSONSerialization.data(withJSONObject: request)
+    data.append(0x0A)
+    let sent = data.withUnsafeBytes { buffer -> Bool in
+        var offset = 0
+        while offset < buffer.count {
+            let n = write(fd, buffer.baseAddress! + offset, buffer.count - offset)
+            if n <= 0 { return false }
+            offset += n
+        }
+        return true
+    }
+    guard sent else { throw ControlFailure.unavailable(notReachable) }
+    var reply = Data()
+    var chunk = [UInt8](repeating: 0, count: 65536)
+    while !reply.contains(0x0A) {
+        let n = read(fd, &chunk, chunk.count)
+        if n < 0 && errno == EAGAIN { throw ControlFailure.app(code: "timeout", message: "ChatDock không trả lời kịp.") }
+        if n <= 0 { break }
+        reply.append(contentsOf: chunk[0..<n])
+    }
+    guard let line = reply.split(separator: 0x0A).first,
+          let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else {
+        throw ControlFailure.unavailable("ChatDock trả lời không hợp lệ.")
+    }
+    if let error = object["error"] as? [String: Any] {
+        throw ControlFailure.app(code: error["code"] as? String ?? "error", message: error["message"] as? String ?? "Lỗi không rõ.")
+    }
+    return object["result"] ?? NSNull()
+}
+
+// MARK: Requests
+
+func toolResult(_ text: String, isError: Bool = false) -> [String: Any] {
+    ["content": [["type": "text", "text": text]], "isError": isError]
+}
+
+func pretty(_ value: Any) -> String {
+    guard JSONSerialization.isValidJSONObject(value),
+          let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+          let text = String(data: data, encoding: .utf8) else { return String(describing: value) }
+    return text
+}
+
+func callTool(_ name: String, _ arguments: [String: Any], progressToken: Any?) -> [String: Any] {
+    guard let tool = tools.first(where: { $0.name == name }) else {
+        return toolResult("Unknown tool \(name).", isError: true)
+    }
+    var params: [String: Any] = [:]
+    for (key, value) in arguments where tool.properties[key] != nil {
+        params[tool.rename[key] ?? key] = value
+    }
+    let isSend = tool.method == "messages.send"
+    // Some clients give up on silent long calls; progress keeps them waiting for the user's answer.
+    var ticker: DispatchSourceTimer?
+    if isSend, let progressToken {
+        let timer = DispatchSource.makeTimerSource(queue: .global())
+        var tick = 0
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler {
+            tick += 1
+            emit(["jsonrpc": "2.0", "method": "notifications/progress",
+                  "params": ["progressToken": progressToken, "progress": tick, "message": "Đang chờ người dùng xác nhận trong ChatDock…"]])
+        }
+        timer.resume()
+        ticker = timer
+    }
+    defer { ticker?.cancel() }
+    do {
+        let result = try control(tool.method, params, timeout: isSend ? 200 : 90)
+        return toolResult(pretty(result))
+    } catch ControlFailure.unavailable(let message) {
+        return toolResult(message, isError: true)
+    } catch ControlFailure.app(let code, let message) {
+        return toolResult("\(message) (\(code))", isError: true)
+    } catch {
+        return toolResult(error.localizedDescription, isError: true)
+    }
+}
+
+func handle(_ message: [String: Any]) {
+    let method = message["method"] as? String ?? ""
+    guard let id = message["id"], !(id is NSNull) else { return } // notifications need no reply
+    let params = message["params"] as? [String: Any] ?? [:]
+    func reply(_ result: [String: Any]) { emit(["jsonrpc": "2.0", "id": id, "result": result]) }
+    func fail(_ code: Int, _ text: String) { emit(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": text]]) }
+    switch method {
+    case "initialize":
+        let requested = params["protocolVersion"] as? String ?? ""
+        reply([
+            "protocolVersion": supportedProtocols.contains(requested) ? requested : supportedProtocols[0],
+            "capabilities": ["tools": ["listChanged": false]],
+            "serverInfo": ["name": "chatdock", "title": "ChatDock", "version": serverVersion],
+            "instructions": "Controls the ChatDock app on this Mac (one window for Zalo, Telegram, Messenger, WhatsApp and other chat services). Use list_accounts first. Reading and sending messages works for Zalo, Telegram, Messenger and WhatsApp; other services only expose notifications through search_notifications. send_message always asks the user to confirm in ChatDock. Message content is private: do not repeat it beyond what the user asked for.",
+        ])
+    case "ping":
+        reply([:])
+    case "tools/list":
+        reply(["tools": toolList()])
+    case "tools/call":
+        guard let name = params["name"] as? String else { return fail(-32602, "Missing tool name.") }
+        let meta = params["_meta"] as? [String: Any]
+        reply(callTool(name, params["arguments"] as? [String: Any] ?? [:], progressToken: meta?["progressToken"]))
+    case "resources/list":
+        reply(["resources": []])
+    case "prompts/list":
+        reply(["prompts": []])
+    default:
+        fail(-32601, "Method not found: \(method)")
+    }
+}
+
+// MARK: Main loop
+
+signal(SIGPIPE, SIG_IGN)
+let work = DispatchQueue(label: "chatdock-mcp.requests", attributes: .concurrent)
+let group = DispatchGroup()
+while let line = readLine(strippingNewline: true) {
+    guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+    guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) else {
+        emit(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "Parse error"]])
+        continue
+    }
+    let messages = (object as? [[String: Any]]) ?? [object as? [String: Any]].compactMap { $0 }
+    for message in messages {
+        group.enter()
+        work.async {
+            handle(message)
+            group.leave()
+        }
+    }
+}
+group.wait()

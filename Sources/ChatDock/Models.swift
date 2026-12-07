@@ -639,6 +639,8 @@ struct AppSettings: Codable, Equatable {
     /// Reloads pages after the network comes back, when their live connection dies, or when
     /// their proxy recovers.
     var autoReconnect = true
+    /// Lets AI assistants on this Mac control ChatDock through chatdock-mcp (local socket only).
+    var allowControl = false
 
     init() {}
 
@@ -715,11 +717,13 @@ struct AppSettings: Codable, Equatable {
         customShortcuts = try c.decodeIfPresent([String: HotKeyCombo].self, forKey: .customShortcuts) ?? [:]
         disabledShortcuts = try c.decodeIfPresent(Set<String>.self, forKey: .disabledShortcuts) ?? []
         autoReconnect = try c.decodeIfPresent(Bool.self, forKey: .autoReconnect) ?? true
+        allowControl = try c.decodeIfPresent(Bool.self, forKey: .allowControl) ?? false
     }
 
     /// Settings taken from a backup, except those that belong to this Mac: app lock, shortcuts,
     /// downloads, privacy, how the inbox keeps notifications, the browser, the cache limit, the
-    /// current Do Not Disturb and focus schedules (they name this Mac's accounts).
+    /// current Do Not Disturb and focus schedules (they name this Mac's accounts), and whether AI
+    /// assistants may control it.
     func importing(_ other: AppSettings) -> AppSettings {
         var result = other
         result.lockEnabled = lockEnabled
@@ -741,6 +745,7 @@ struct AppSettings: Codable, Equatable {
         result.doNotDisturb = doNotDisturb
         result.doNotDisturbUntil = doNotDisturbUntil
         result.focusSchedules = focusSchedules
+        result.allowControl = allowControl
         return result
     }
 

@@ -2,7 +2,7 @@ import SwiftUI
 import UserNotifications
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, accounts, storage, notifications, focus, shortcuts, privacy, lock, license, about
+    case general, accounts, storage, notifications, focus, shortcuts, privacy, lock, ai, license, about
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: "Phím tắt"
         case .privacy: "Quyền riêng tư"
         case .lock: "Khoá app"
+        case .ai: "Điều khiển bằng AI"
         case .license: "Giấy phép"
         case .about: "Giới thiệu"
         }
@@ -31,6 +32,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: "keyboard"
         case .privacy: "hand.raised"
         case .lock: "lock"
+        case .ai: "sparkles"
         case .license: "checkmark.seal"
         case .about: "info.circle"
         }
@@ -68,6 +70,7 @@ struct SettingsView: View {
                         case .shortcuts: ShortcutsSettings()
                         case .privacy: PrivacySettings()
                         case .lock: LockSettings()
+                        case .ai: ControlSettings()
                         case .license: LicenseSettings()
                         case .about: AboutSettings()
                         }
@@ -998,6 +1001,74 @@ private struct LockSettings: View {
     }
 }
 
+private struct ControlSettings: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var copied: String?
+
+    private var command: String { model.controlHelperURL.path }
+
+    private var configJSON: String {
+        """
+        {
+          "mcpServers": {
+            "chatdock": {
+              "command": "\(command)"
+            }
+          }
+        }
+        """
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Cho phép trình AI điều khiển ChatDock", isOn: $model.settings.allowControl)
+                if model.settings.allowControl {
+                    LabeledContent("Trạng thái") {
+                        Label(model.controlActive ? "Đang chờ kết nối" : "Không khởi động được",
+                              systemImage: model.controlActive ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(model.controlActive ? .green : .orange)
+                    }
+                }
+            } footer: {
+                Text("Trình AI hỗ trợ MCP (Claude, ChatGPT, Cursor, Codex, Droid…) xem được tài khoản, bật/tắt Không làm phiền, tìm thông báo, đọc và gửi tin trên Zalo, Telegram, Messenger, WhatsApp. Mỗi tin gửi đi đều phải được bạn bấm “Gửi” trong hộp xác nhận của ChatDock. Chỉ ứng dụng chạy dưới tài khoản macOS của bạn mới kết nối được; nhật ký chẩn đoán chỉ ghi tên lệnh, không ghi nội dung.")
+                    .settingsFooter()
+            }
+            if model.settings.allowControl {
+                Section {
+                    LabeledContent("Lệnh chạy") {
+                        Text(command)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    HStack {
+                        Button("Chép cấu hình JSON") { copy(configJSON, as: "json") }
+                        Button("Chép đường dẫn lệnh") { copy(command, as: "command") }
+                        if let copied {
+                            Text(copied == "json" ? "Đã chép cấu hình" : "Đã chép đường dẫn")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Kết nối trình AI")
+                } footer: {
+                    Text("Dán cấu hình JSON vào mục MCP servers của trình AI (ví dụ claude_desktop_config.json hoặc ~/.cursor/mcp.json). Trình dùng dòng lệnh: “claude mcp add chatdock <lệnh>”, “codex mcp add chatdock -- <lệnh>”, “droid mcp add chatdock <lệnh>”. ChatDock tự mở dưới nền khi trình AI cần.")
+                        .settingsFooter()
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+
+    private func copy(_ text: String, as kind: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = kind
+    }
+}
 private struct LicenseSettings: View {
     var body: some View {
         Form {

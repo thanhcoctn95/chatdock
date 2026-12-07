@@ -20,8 +20,8 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 - Khoá app (⌃⌘L) bằng Touch ID hoặc mật khẩu máy Mac; tự khoá sau một thời gian không dùng hoặc khi
   khoá màn hình. Có thể làm mờ nội dung khi chuyển sang app khác và ẩn nội dung trong thông báo.
 - Cài đặt chia mục: Chung, Tài khoản & dịch vụ, Lưu trữ (dung lượng dữ liệu/cache từng tài khoản,
-  xoá cache, đăng xuất), Thông báo, Tập trung, Phím tắt, Quyền riêng tư, Khoá app, Giấy phép
-  (miễn phí), Giới thiệu.
+  xoá cache, đăng xuất), Thông báo, Tập trung, Phím tắt, Quyền riêng tư, Khoá app, Điều khiển
+  bằng AI, Giấy phép (miễn phí), Giới thiệu.
 - Nhóm làm việc: chia tài khoản thành nhóm (Bán hàng, Công việc…), chuyển nhóm ở đầu thanh bên hoặc
   bằng ⌃⌘0…⌃⌘9. Chấm đỏ cho biết nhóm khác có tin chưa đọc.
 - Proxy HTTP/SOCKS5 riêng cho từng tài khoản (mật khẩu lưu trong Chuỗi khoá). WebRTC có thể chỉ đi
@@ -41,7 +41,37 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 - Xuất/nhập cài đặt ra tệp JSON (không có cookie, mật khẩu hay tin nhắn), đặt lại mặc định, xuất
   nhật ký chẩn đoán, lịch sử phiên bản trong Cài đặt › Giới thiệu. Đăng xuất từng tài khoản, chỉnh cỡ chữ (⌘= / ⌘-).
 - Hỗ trợ tải tệp về thư mục Tải về, chọn tệp để gửi, camera và micro khi gọi.
+- Điều khiển bằng AI qua MCP: đọc và gửi tin (có hộp xác nhận) trên Zalo, Telegram, Messenger, WhatsApp.
 
+## Điều khiển bằng AI (MCP)
+
+ChatDock có sẵn máy chủ MCP chuẩn (stdio), dùng được với mọi trình AI hỗ trợ MCP: Claude Desktop,
+Claude Code, ChatGPT, Cursor, Codex, Droid… Bật trong Cài đặt › Điều khiển bằng AI, rồi thêm vào trình AI:
+
+```json
+{
+  "mcpServers": {
+    "chatdock": { "command": "/Applications/ChatDock.app/Contents/MacOS/chatdock-mcp" }
+  }
+}
+```
+
+hoặc bằng dòng lệnh: `claude mcp add chatdock /Applications/ChatDock.app/Contents/MacOS/chatdock-mcp`,
+`codex mcp add chatdock -- /Applications/ChatDock.app/Contents/MacOS/chatdock-mcp`,
+`droid mcp add chatdock /Applications/ChatDock.app/Contents/MacOS/chatdock-mcp`.
+
+Công cụ: `chatdock_status`, `list_accounts`, `open_account`, `wake_account`, `sleep_account`,
+`reload_account`, `set_do_not_disturb`, `search_notifications`, `mark_notifications_read`, và với Zalo,
+Telegram, Messenger, WhatsApp: `list_conversations`, `read_messages`, `send_message`.
+
+- `send_message` luôn hiện hộp xác nhận (người nhận + nội dung) trong ChatDock; chỉ gửi khi người
+  dùng bấm "Gửi" trong 2 phút. Hội thoại đặc biệt: `saved` (Telegram Tin nhắn đã lưu), `cloud`
+  (Zalo Cloud của tôi).
+- Chỉ đọc được hội thoại đang có trong danh sách gần đây của trang và các tin trang đã tải. Mở hội
+  thoại để đọc sẽ đánh dấu đã đọc trong dịch vụ, giống như mở bằng tay.
+- `chatdock-mcp` nói chuyện với app qua `control.sock` (quyền 0600, chỉ người dùng macOS hiện tại) kèm
+  mã trong `control-token`. Nếu ChatDock chưa chạy, nó tự mở app dưới nền.
+- Bộ đọc/gửi tin cho từng dịch vụ nằm trong `Messaging.swift` (chạy trong vùng JS cô lập).
 ## Build
 
 ```sh
@@ -76,7 +106,8 @@ Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.
 ## Dữ liệu
 
 - `~/Library/Application Support/ChatDock/`: `profile.json`, `inbox.sqlite`, `diagnostics.jsonl`
-  (nhật ký sự kiện, không chứa nội dung tin nhắn).
+  (nhật ký sự kiện, không chứa nội dung tin nhắn), `control.sock` và `control-token` (cổng điều khiển
+  cho `chatdock-mcp`, chỉ có khi bật Điều khiển bằng AI).
 - `~/Library/WebKit/vn.chatdock.ChatDock/`: cookie và dữ liệu đăng nhập của từng tài khoản.
 
 Xem `CREDITS.md` để biết phần tham khảo từ ferdium-recipes (MIT).

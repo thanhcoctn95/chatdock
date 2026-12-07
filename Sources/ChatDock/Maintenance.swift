@@ -279,6 +279,7 @@ enum VersionHistory {
             "Đổi hoặc xoá phím tắt của các lệnh trong Cài đặt › Phím tắt, có cảnh báo khi trùng phím.",
             "Chế độ Ngủ sâu cho tài khoản: chỉ tải khi mở, ngủ lại sau 1 phút chuyển đi.",
             "Lịch tập trung: ẩn các tài khoản đã chọn theo khung giờ và ngày trong tuần (khỏi thanh bên, Dock, thanh menu); thông báo trong giờ tập trung được gộp lại báo một lần khi hết giờ.",
+            "Điều khiển bằng AI (MCP): trình AI bất kỳ (Claude, ChatGPT, Cursor, Codex, Droid…) xem tài khoản, bật Không làm phiền, tìm thông báo, đọc và gửi tin Zalo, Telegram, Messenger, WhatsApp; mỗi tin gửi đi đều cần bạn bấm Gửi trong hộp xác nhận. Bật trong Cài đặt › Điều khiển bằng AI.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
             "Cài đặt chia mục, trang Lưu trữ, biểu tượng thanh menu, giờ yên lặng và khoá app.",

@@ -38,6 +38,7 @@ final class AppModel: ObservableObject {
             if settings.awakeLimit != oldValue.awakeLimit { enforceAwakeLimit() }
             if settings.cacheLimitMB != oldValue.cacheLimitMB { Task { await trimCacheIfNeeded() } }
             if settings.appAppearance != oldValue.appAppearance { NSApp.appearance = settings.appAppearance.nsAppearance }
+            if settings.allowControl != oldValue.allowControl { applyControlSetting() }
         }
     }
     @Published private(set) var workspaces: [Workspace] = []
@@ -214,11 +215,43 @@ final class AppModel: ObservableObject {
         }
         appActive = NSApp.isActive
         updateActivity()
+        applyControlSetting()
     }
 
     func shutdown() {
+        controlServer?.stop()
         saveProfile()
         log.write("quit")
+    }
+
+    // MARK: Control socket (chatdock-mcp)
+
+    private var controlServer: ControlServer?
+    private(set) lazy var remoteControl = RemoteControl(model: self)
+    var controlSocketURL: URL { paths.support.appendingPathComponent(ControlChannel.socketName) }
+    var controlActive: Bool { controlServer != nil }
+    /// The MCP helper sits next to the app's executable (Contents/MacOS in the bundle).
+    var controlHelperURL: URL {
+        (Bundle.main.executableURL ?? Bundle.main.bundleURL).deletingLastPathComponent().appendingPathComponent("chatdock-mcp")
+    }
+
+    private func applyControlSetting() {
+        if !settings.allowControl {
+            controlServer?.stop()
+            controlServer = nil
+            return
+        }
+        guard controlServer == nil else { return }
+        let control = remoteControl
+        let server = ControlServer(socketURL: controlSocketURL, token: ControlChannel.token(in: paths.support)) { method, params in
+            try await control.handle(method, params)
+        }
+        do {
+            try server.start()
+            controlServer = server
+        } catch {
+            log.write("control.failed", ["error": String(describing: error)])
+        }
     }
 
     // MARK: Accounts

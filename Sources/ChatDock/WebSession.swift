@@ -39,6 +39,7 @@ final class WebSession: NSObject {
     private(set) var hadSocket = false
     /// Since when the page has had no open WebSocket after having had one.
     private(set) var socketsClosedSince: Date?
+    private var keepsRenderingWhenCovered = false
 
     init(account: Account, model: AppModel, trackerRules: WKContentRuleList? = nil) {
         accountID = account.id
@@ -76,7 +77,8 @@ final class WebSession: NSObject {
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.isInspectable = true
-        if account.service.keepsRenderingWhenCovered { Self.disableOcclusionDetection(webView) }
+        keepsRenderingWhenCovered = account.service.keepsRenderingWhenCovered
+        if keepsRenderingWhenCovered { Self.disableOcclusionDetection(webView) }
         webView.pageZoom = account.zoom
         webView.underPageBackgroundColor = .windowBackgroundColor
         webView.appearance = account.effectiveAppearance.nsAppearance
@@ -114,10 +116,29 @@ final class WebSession: NSObject {
     /// WebKit SPI (macOS): treat the page as visible while its window is merely covered.
     /// Minimised or closed windows still count as hidden.
     private static func disableOcclusionDetection(_ webView: WKWebView) {
+        setOcclusionDetection(webView, enabled: false)
+    }
+
+    private static func setOcclusionDetection(_ webView: WKWebView, enabled: Bool) {
         let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
         guard webView.responds(to: selector) else { return }
         typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
-        unsafeBitCast(webView.method(for: selector), to: Setter.self)(webView, selector, false)
+        unsafeBitCast(webView.method(for: selector), to: Setter.self)(webView, selector, enabled)
+    }
+
+    private var renderingHolds = 0
+
+    /// Runs `body` with the page rendering even while the ChatDock window is covered. Pages that
+    /// draw through animation frames (Telegram) otherwise never react to anything done to them
+    /// in the background.
+    func keepingRendering<T>(_ body: () async throws -> T) async rethrows -> T {
+        renderingHolds += 1
+        if renderingHolds == 1, !keepsRenderingWhenCovered { Self.setOcclusionDetection(webView, enabled: false) }
+        defer {
+            renderingHolds -= 1
+            if renderingHolds == 0, !keepsRenderingWhenCovered { Self.setOcclusionDetection(webView, enabled: true) }
+        }
+        return try await body()
     }
 
     private static func installScripts(in controller: WKUserContentController, for account: Account) {
