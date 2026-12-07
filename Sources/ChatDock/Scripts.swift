@@ -36,6 +36,19 @@ enum Scripts {
         } catch (_) {}
         return '';
       };
+      // blob: avatars (Telegram) only exist inside the page, so they are sent as data: URLs.
+      const iconData = (url) => new Promise((resolve) => {
+        if (!url.startsWith('blob:')) return resolve(url);
+        const timer = setTimeout(() => resolve(''), 800);
+        const done = (value) => { clearTimeout(timer); resolve(value); };
+        fetch(url).then((r) => r.blob()).then((blob) => {
+          if (blob.size > 1500000 || !/^image\//.test(blob.type)) return done('');
+          const reader = new FileReader();
+          reader.onload = () => done(String(reader.result || ''));
+          reader.onerror = () => done('');
+          reader.readAsDataURL(blob);
+        }).catch(() => done(''));
+      });
       const absolute = (value) => {
         try { return value ? new URL(String(value), location.href).href : ''; } catch (_) { return ''; }
       };
@@ -88,7 +101,8 @@ enum Scripts {
           this.onshow = null;
           state.live.set(id, this);
           if (state.live.size > 300) state.live.delete(state.live.keys().next().value);
-          post({ type: 'notify', id, title: this.title, body: this.body, tag: this.tag, icon: this.icon, silent: this.silent });
+          const message = { type: 'notify', id, title: this.title, body: this.body, tag: this.tag, silent: this.silent };
+          iconData(this.icon).then((icon) => post(Object.assign(message, { icon })));
           setTimeout(() => this.__fire('show'), 0);
         }
         __fire(type) {

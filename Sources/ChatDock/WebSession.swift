@@ -46,25 +46,10 @@ final class WebSession: NSObject {
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = config.userContentController
-        if let webRTC = Scripts.webRTC(account.webRTC) {
-            controller.addUserScript(WKUserScript(
-                source: webRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
-            ))
-        }
-        controller.addUserScript(WKUserScript(
-            source: Scripts.pageShim, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
-        ))
-        controller.addUserScript(WKUserScript(
-            source: Scripts.probe(account.service.probe), injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true, in: .defaultClient
-        ))
-        if let cleanup = Scripts.cleanup(css: account.service.css, hideByText: account.service.hideByText) {
-            controller.addUserScript(WKUserScript(
-                source: cleanup, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
-            ))
-        }
+        Self.installScripts(in: controller, for: account)
 
         webView = WKWebView(frame: .zero, configuration: config)
+        appliedOptions = PageOptions(account)
         super.init()
 
         let proxy = ScriptMessageProxy(self)
@@ -78,7 +63,68 @@ final class WebSession: NSObject {
         webView.isInspectable = true
         webView.pageZoom = account.zoom
         webView.underPageBackgroundColor = .windowBackgroundColor
+        webView.appearance = account.effectiveAppearance.nsAppearance
         webView.load(URLRequest(url: account.startURL))
+    }
+
+    /// Options that can change while the page is open.
+    struct PageOptions: Equatable {
+        var css: String
+        var muted: Bool
+        var appearance: PageAppearance
+
+        init(_ account: Account) {
+            css = account.pageCSS
+            muted = account.muteAudio
+            appearance = account.effectiveAppearance
+        }
+    }
+
+    private var appliedOptions: PageOptions
+
+    private static func installScripts(in controller: WKUserContentController, for account: Account) {
+        if let webRTC = Scripts.webRTC(account.webRTC) {
+            controller.addUserScript(WKUserScript(
+                source: webRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+            ))
+        }
+        controller.addUserScript(WKUserScript(
+            source: Scripts.muteAudio(account.muteAudio), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+        ))
+        controller.addUserScript(WKUserScript(
+            source: Scripts.pageShim, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
+        ))
+        controller.addUserScript(WKUserScript(
+            source: Scripts.userStyle(account.pageCSS), injectionTime: .atDocumentStart,
+            forMainFrameOnly: true, in: .defaultClient
+        ))
+        controller.addUserScript(WKUserScript(
+            source: Scripts.probe(account.service.probe), injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true, in: .defaultClient
+        ))
+        if let cleanup = Scripts.cleanup(css: account.service.css, hideByText: account.service.hideByText) {
+            controller.addUserScript(WKUserScript(
+                source: cleanup, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+            ))
+        }
+    }
+
+    /// Applies appearance, CSS and mute to the open page, and to later page loads.
+    func apply(_ account: Account) {
+        let options = PageOptions(account)
+        guard options != appliedOptions else { return }
+        let old = appliedOptions
+        appliedOptions = options
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        Self.installScripts(in: controller, for: account)
+        if options.appearance != old.appearance { webView.appearance = options.appearance.nsAppearance }
+        if options.css != old.css {
+            webView.evaluateJavaScript(Scripts.applyStyleCall(options.css), in: nil, in: .defaultClient)
+        }
+        if options.muted != old.muted {
+            webView.evaluateJavaScript(Scripts.muteCall(options.muted), in: nil, in: .page)
+        }
     }
 
     /// On a call, sharing the camera/mic, or downloading: putting it to sleep would cut that off.
@@ -157,6 +203,7 @@ final class WebSession: NSObject {
                 title: body["title"] as? String ?? "",
                 body: body["body"] as? String ?? "",
                 tag: body["tag"] as? String ?? "",
+                icon: body["icon"] as? String ?? "",
                 silent: body["silent"] as? Bool ?? false
             )
         case "close":

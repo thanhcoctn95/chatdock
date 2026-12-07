@@ -6,6 +6,12 @@ struct AccountTile: View {
 
     var body: some View {
         ServiceTile(service: account.service, glyph: account.glyph, size: size)
+            .overlay {
+                if let color = account.color {
+                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                        .strokeBorder(color.color, lineWidth: max(2, size * 0.07))
+                }
+            }
     }
 }
 

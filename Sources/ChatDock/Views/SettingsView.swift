@@ -432,12 +432,22 @@ private struct NotificationSettings: View {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
                 }
             }
+            Section {
+                Toggle("Hiện ảnh người gửi", isOn: $model.settings.showSenderPictures)
+                Toggle("Lưu nội dung tin nhắn vào hộp thư", isOn: $model.settings.inboxSaveText)
+            } header: {
+                Text("Hộp thư thông báo")
+            } footer: {
+                Text("Khi tắt lưu nội dung, hộp thư chỉ ghi ai đã nhắn và lúc nào. Ảnh người gửi của tài khoản dùng proxy chỉ lấy từ chính trang, không tải trực tiếp.")
+                    .settingsFooter()
+            }
             Section("Theo tài khoản") {
                 ForEach(model.accounts) { account in
                     HStack(spacing: 10) {
                         AccountTile(account: account, size: 24)
                         Text(account.name)
                         Spacer()
+                        Text(NotificationSounds.label(account.sound)).font(.caption).foregroundStyle(.secondary)
                         Toggle("Thông báo", isOn: Binding(
                             get: { account.notificationsEnabled },
                             set: { value in model.update(account.id) { $0.notificationsEnabled = value } }

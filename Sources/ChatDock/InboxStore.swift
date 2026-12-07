@@ -10,6 +10,7 @@ struct InboxEntry: Identifiable, Hashable {
     let body: String
     let notificationID: String
     var isRead: Bool
+    var picture: Data? = nil
 }
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -39,6 +40,8 @@ final class InboxStore {
               is_read INTEGER NOT NULL DEFAULT 0
             )
             """)
+        // Added after the first release; fails harmlessly once the column exists.
+        run("ALTER TABLE entries ADD COLUMN picture BLOB")
         run("CREATE INDEX IF NOT EXISTS entries_time ON entries(time DESC)")
         run("CREATE INDEX IF NOT EXISTS entries_account ON entries(account_id, is_read)")
         setUpFullTextSearch()
@@ -82,11 +85,14 @@ final class InboxStore {
     }
 
     @discardableResult
-    func insert(accountID: UUID, serviceID: String, title: String, body: String, notificationID: String, isRead: Bool) -> Int64 {
+    func insert(
+        accountID: UUID, serviceID: String, title: String, body: String, notificationID: String, isRead: Bool,
+        picture: Data? = nil, time: Date = Date()
+    ) -> Int64 {
         let ok = run(
-            "INSERT INTO entries (account_id, service_id, time, title, body, folded, notification_id, is_read) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            [accountID.uuidString, serviceID, Date().timeIntervalSince1970, title, body,
-             Self.fold(title + "\n" + body), notificationID, isRead]
+            "INSERT INTO entries (account_id, service_id, time, title, body, folded, notification_id, is_read, picture) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [accountID.uuidString, serviceID, time.timeIntervalSince1970, title, body,
+             Self.fold(title + "\n" + body), notificationID, isRead, picture as Any]
         )
         return ok ? sqlite3_last_insert_rowid(db) : 0
     }
@@ -116,7 +122,7 @@ final class InboxStore {
         var entries: [InboxEntry] = []
         run(
             """
-            SELECT id, account_id, service_id, time, title, body, notification_id, is_read FROM entries
+            SELECT id, account_id, service_id, time, title, body, notification_id, is_read, picture FROM entries
             \(filter) ORDER BY time DESC LIMIT ?
             """,
             binds
@@ -130,7 +136,8 @@ final class InboxStore {
                 title: Self.text(stmt, 4),
                 body: Self.text(stmt, 5),
                 notificationID: Self.text(stmt, 6),
-                isRead: sqlite3_column_int(stmt, 7) != 0
+                isRead: sqlite3_column_int(stmt, 7) != 0,
+                picture: Self.blob(stmt, 8)
             ))
         }
         return entries
@@ -147,11 +154,18 @@ final class InboxStore {
     func markAllRead() { run("UPDATE entries SET is_read = 1 WHERE is_read = 0") }
     func delete(id: Int64) { run("DELETE FROM entries WHERE id = ?", [id]) }
     func deleteAll() { run("DELETE FROM entries") }
+    func deleteRead() { run("DELETE FROM entries WHERE is_read = 1") }
     func delete(account: UUID) { run("DELETE FROM entries WHERE account_id = ?", [account.uuidString]) }
 
     func prune(keepDays: Int) {
         guard keepDays > 0 else { return }
         run("DELETE FROM entries WHERE time < ?", [Date().addingTimeInterval(-Double(keepDays) * 86_400).timeIntervalSince1970])
+    }
+
+    private static func blob(_ stmt: OpaquePointer, _ column: Int32) -> Data? {
+        let count = Int(sqlite3_column_bytes(stmt, column))
+        guard count > 0, let bytes = sqlite3_column_blob(stmt, column) else { return nil }
+        return Data(bytes: bytes, count: count)
     }
 
     private static func text(_ stmt: OpaquePointer, _ column: Int32) -> String {
@@ -176,6 +190,8 @@ final class InboxStore {
             case let value as Int64: sqlite3_bind_int64(stmt, index, value)
             case let value as Int: sqlite3_bind_int64(stmt, index, Int64(value))
             case let value as Bool: sqlite3_bind_int(stmt, index, value ? 1 : 0)
+            case let value as Data:
+                _ = value.withUnsafeBytes { sqlite3_bind_blob(stmt, index, $0.baseAddress, Int32(value.count), SQLITE_TRANSIENT) }
             default: sqlite3_bind_null(stmt, index)
             }
         }

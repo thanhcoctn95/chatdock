@@ -310,6 +310,56 @@ struct AccountEditView: View {
                     }
                 }
 
+                Section("Nhận diện") {
+                    Picker("Màu", selection: $account.color) {
+                        Text("Không").tag(AccountColor?.none)
+                        ForEach(AccountColor.allCases) { color in
+                            Label { Text(color.label) } icon: { Image(nsImage: color.swatch) }
+                            .tag(AccountColor?.some(color))
+                        }
+                    }
+                    TextField("Ghi chú", text: $account.note, prompt: Text("ví dụ: shop Hà Nội, số 0901…"), axis: .vertical)
+                        .lineLimit(1...3)
+                }
+
+                Section {
+                    Picker("Giao diện trang", selection: $account.appearance) {
+                        ForEach(PageAppearance.allCases) { Text($0.label).tag($0) }
+                    }
+                    .disabled(account.invertColors)
+                    Toggle("Đảo màu (chế độ tối cho trang không có sẵn)", isOn: $account.invertColors)
+                    Toggle("Làm mờ nội dung, chỉ hiện khi rê chuột vào", isOn: $account.blurContent)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("CSS riêng")
+                        TextEditor(text: $account.customCSS)
+                            .font(.system(.callout, design: .monospaced))
+                            .frame(height: 64)
+                            .scrollContentBackground(.hidden)
+                            .padding(4)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5)))
+                    }
+                } header: {
+                    Text("Hiển thị")
+                } footer: {
+                    Text("Áp dụng ngay, không cần tải lại. Ví dụ CSS: `.banner { display: none }`")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Section("Âm thanh và thông báo") {
+                    Picker("Âm báo tin mới", selection: $account.sound) {
+                        Text(NotificationSounds.label(NotificationSounds.standard)).tag(NotificationSounds.standard)
+                        Text(NotificationSounds.label(NotificationSounds.none)).tag(NotificationSounds.none)
+                        Divider()
+                        ForEach(NotificationSounds.system, id: \.self) { Text($0).tag($0) }
+                    }
+                    .onChange(of: account.sound) { _, name in
+                        if NotificationSounds.system.contains(name) { NSSound(named: name)?.play() }
+                    }
+                    Toggle("Ẩn nội dung trong thông báo (chỉ ghi “Tin nhắn mới”)", isOn: $account.hidePreview)
+                    Toggle("Tắt âm thanh của trang (chuông gọi, tiếng báo trong trang)", isOn: $account.muteAudio)
+                }
+
                 Section {
                     Toggle("Dùng proxy riêng cho tài khoản này", isOn: $useProxy)
                     if useProxy {
@@ -334,7 +384,7 @@ struct AccountEditView: View {
                 }
             }
             .formStyle(.grouped)
-            .frame(height: 480)
+            .frame(height: 520)
 
             HStack {
                 Button("Đăng xuất…", role: .destructive) { confirmSignOut = true }
@@ -394,6 +444,15 @@ struct AccountEditView: View {
             stored.mediaAccess = edited.mediaAccess
             stored.webRTC = edited.webRTC
             stored.proxy = newProxy
+            stored.color = edited.color
+            stored.note = edited.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            stored.appearance = edited.appearance
+            stored.invertColors = edited.invertColors
+            stored.blurContent = edited.blurContent
+            stored.customCSS = edited.customCSS
+            stored.sound = edited.sound
+            stored.hidePreview = edited.hidePreview
+            stored.muteAudio = edited.muteAudio
             if stored.service.isCustom, let newURL { stored.customURL = newURL }
         }
         if edited.workspaceID != model.account(account.id)?.workspaceID {

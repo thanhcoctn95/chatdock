@@ -12,7 +12,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
-    func post(account: Account, notificationID: String, entryID: Int64, title: String, body: String, sound: Bool) {
+    func post(account: Account, notificationID: String, entryID: Int64, title: String, body: String, sound: Bool, picture: Data? = nil) {
         guard let center else { return }
         let content = UNMutableNotificationContent()
         let heading = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,6 +23,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.body = body
         if sound { content.sound = .default }
         content.threadIdentifier = account.id.uuidString
+        if let picture, let attachment = Self.attachment(picture) { content.attachments = [attachment] }
         content.userInfo = [
             "account": account.id.uuidString,
             "notification": notificationID,
@@ -55,6 +56,15 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 .map(\.request.identifier)
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
         }
+    }
+
+    /// UNNotificationAttachment moves the file into the notification store, so each gets a fresh copy.
+    private static func attachment(_ png: Data) -> UNNotificationAttachment? {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chatdock-pictures", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(UUID().uuidString + ".png")
+        guard (try? png.write(to: file)) != nil else { return nil }
+        return try? UNNotificationAttachment(identifier: "picture", url: file)
     }
 
     private static func identifier(_ account: UUID, _ notification: String) -> String {

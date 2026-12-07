@@ -178,7 +178,8 @@ private struct SidebarAccountButton: View {
         var parts = ["\(account.name) — \(account.service.name)"]
         if index < 9 { parts.append("⌘\(index + 1)") }
         if !model.awake.contains(account.id) { parts.append("Đang ngủ") }
-        return parts.joined(separator: " · ")
+        let note = account.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return parts.joined(separator: " · ") + (note.isEmpty ? "" : "\n" + note)
     }
 
     private func statusIcon(_ name: String) -> some View {

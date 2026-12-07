@@ -27,6 +27,11 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
   qua máy chủ trung gian để ẩn IP, hoặc chặn hẳn.
 - Phím tắt toàn cục để hiện/ẩn ChatDock từ mọi ứng dụng (Cài đặt › Phím tắt).
 - Tìm trong trang (⌘F, ⌘G / ⇧⌘G), kiểm tra chính tả và thay thế văn bản trong menu Sửa.
+- Tuỳ chọn riêng từng tài khoản: màu nhận diện (viền quanh biểu tượng), ghi chú (hiện khi rê chuột),
+  giao diện trang sáng/tối, đảo màu, CSS tuỳ chỉnh (áp dụng ngay), tắt tiếng trang, âm báo riêng,
+  ẩn nội dung xem trước trong thông báo và làm mờ nội dung khi không dùng.
+- Hộp thư chia theo ngày (Hôm nay, Hôm qua…), hiện ảnh người gửi, xoá tin đã đọc hoặc xoá tất cả;
+  có thể chọn không lưu nội dung tin nhắn.
 - Chế độ "Ngủ khi không dùng" giúp tiết kiệm RAM. Đăng xuất từng tài khoản, chỉnh cỡ chữ (⌘= / ⌘-).
 - Hỗ trợ tải tệp về thư mục Tải về, chọn tệp để gửi, camera và micro khi gọi.
 
@@ -35,7 +40,7 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 ```sh
 ./scripts/build-app.sh   # tạo build/ChatDock.app (tự ký bằng chứng chỉ Apple Development nếu có)
 ./scripts/install.sh     # build, cài vào /Applications và mở app
-swift test               # test hộp thư (FTS5), nguồn tin nhắn, script đếm tin chưa đọc, giờ yên lặng, dung lượng
+swift test               # test hộp thư (FTS5), nguồn tin nhắn, script đếm tin chưa đọc, giờ yên lặng, dung lượng, tuỳ chọn trang
 ```
 
 Mở thẳng một màn hình để kiểm tra: `open /Applications/ChatDock.app --args -debugOpen settings:storage`

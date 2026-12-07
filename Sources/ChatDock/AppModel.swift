@@ -205,6 +205,7 @@ final class AppModel: ObservableObject {
             session.mediaAccess = updated.mediaAccess
             session.allowedDomains = updated.allowedDomains
             if updated.zoom != old.zoom { session.setZoom(updated.zoom) }
+            session.apply(updated)
             if updated.defaultURL != old.defaultURL { session.load(updated.startURL) }
         }
         if updated.workspaceID != old.workspaceID { arrangeStack() }
@@ -534,14 +535,10 @@ final class AppModel: ObservableObject {
     func duplicate(_ id: UUID) {
         guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
         let source = accounts[index]
-        var copy = Account(
-            serviceID: source.serviceID, name: source.name, customURL: source.customURL,
-            notificationsEnabled: source.notificationsEnabled, showBadge: source.showBadge,
-            sleepPolicy: source.sleepPolicy, zoom: source.zoom, mediaAccess: source.mediaAccess
-        )
-        copy.proxy = source.proxy
-        copy.webRTC = source.webRTC
-        copy.workspaceID = source.workspaceID
+        // Every option carries over except the identity and the page chosen as home.
+        var copy = source
+        copy.id = UUID()
+        copy.homeURL = nil
         if source.proxy != nil, let password = ProxyKeychain.password(for: source.id) {
             ProxyKeychain.setPassword(password, for: copy.id)
         }
@@ -645,7 +642,9 @@ final class AppModel: ObservableObject {
 
     // MARK: Notifications & inbox
 
-    func handleNotification(accountID: UUID, notificationID: String, title: String, body: String, tag: String, silent: Bool) {
+    func handleNotification(
+        accountID: UUID, notificationID: String, title: String, body: String, tag: String, icon: String = "", silent: Bool
+    ) {
         guard let account = account(accountID) else { return }
         let now = Date()
         recentNotifications = recentNotifications.filter { now.timeIntervalSince($0.value) < 10 }
@@ -654,22 +653,42 @@ final class AppModel: ObservableObject {
         recentNotifications[key] = now
 
         let viewing = isViewing(accountID)
+        guard settings.showSenderPictures, !icon.isEmpty else {
+            deliverNotification(account, notificationID: notificationID, title: title, body: body,
+                                picture: nil, viewing: viewing, silent: silent)
+            return
+        }
+        Task {
+            let picture = await SenderPicture.load(icon, allowNetwork: account.proxy == nil)
+            self.deliverNotification(account, notificationID: notificationID, title: title, body: body,
+                                     picture: picture, viewing: viewing, silent: silent)
+        }
+    }
+
+    private func deliverNotification(
+        _ account: Account, notificationID: String, title: String, body: String, picture: Data?, viewing: Bool, silent: Bool
+    ) {
+        let account = self.account(account.id) ?? account
         let entryID = inbox.insert(
-            accountID: accountID, serviceID: account.serviceID, title: title, body: body,
-            notificationID: notificationID, isRead: viewing
+            accountID: account.id, serviceID: account.serviceID, title: title,
+            body: settings.inboxSaveText ? body : "", notificationID: notificationID, isRead: viewing, picture: picture
         )
         refreshInbox()
         let muted = !settings.notificationsEnabled || isQuiet || !account.notificationsEnabled
         log.write("notification", [
-            "account": accountID.uuidString, "viewing": viewing, "muted": muted,
-            "titleLength": title.count, "bodyLength": body.count,
+            "account": account.id.uuidString, "viewing": viewing, "muted": muted,
+            "titleLength": title.count, "bodyLength": body.count, "picture": picture != nil,
         ])
         guard !viewing, !muted else { return }
-        let reveal = settings.notificationPreview && !locked
+        let reveal = settings.notificationPreview && !locked && !account.hidePreview
+        let wantsSound = settings.playSound && !silent && account.sound != NotificationSounds.none
+        let systemSound = account.sound == NotificationSounds.standard
         notifier.post(
             account: account, notificationID: notificationID, entryID: entryID,
-            title: reveal ? title : "", body: reveal ? body : "Tin nhắn mới", sound: settings.playSound && !silent
+            title: reveal ? title : "", body: reveal ? body : "Tin nhắn mới",
+            sound: wantsSound && systemSound, picture: reveal ? picture : nil
         )
+        if wantsSound, !systemSound { NSSound(named: account.sound)?.play() }
     }
 
     func openFromNotification(accountID: UUID, notificationID: String?, entryID: Int64?) {

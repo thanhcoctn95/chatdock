@@ -308,6 +308,86 @@ enum WebRTCPolicy: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum AccountColor: String, Codable, CaseIterable, Identifiable {
+    case red, orange, yellow, green, teal, blue, purple, pink
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .red: Color(hex: 0xFF453A)
+        case .orange: Color(hex: 0xFF9F0A)
+        case .yellow: Color(hex: 0xFFD60A)
+        case .green: Color(hex: 0x30D158)
+        case .teal: Color(hex: 0x40C8E0)
+        case .blue: Color(hex: 0x0A84FF)
+        case .purple: Color(hex: 0xBF5AF2)
+        case .pink: Color(hex: 0xFF375F)
+        }
+    }
+
+    /// Menus re-tint SF Symbols, so pickers get a pre-drawn, non-template dot.
+    var swatch: NSImage {
+        let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+            NSColor(color).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    var label: String {
+        switch self {
+        case .red: "Đỏ"
+        case .orange: "Cam"
+        case .yellow: "Vàng"
+        case .green: "Xanh lá"
+        case .teal: "Xanh ngọc"
+        case .blue: "Xanh dương"
+        case .purple: "Tím"
+        case .pink: "Hồng"
+        }
+    }
+}
+
+enum PageAppearance: String, Codable, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "Theo hệ thống"
+        case .light: "Luôn sáng"
+        case .dark: "Luôn tối"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+enum NotificationSounds {
+    static let standard = "default"
+    static let none = "none"
+    /// Played with NSSound, which finds them in /System/Library/Sounds.
+    static let system = ["Glass", "Ping", "Pop", "Purr", "Submarine", "Tink", "Hero", "Funk", "Blow", "Bottle", "Frog", "Morse", "Sosumi", "Basso"]
+
+    static func label(_ name: String) -> String {
+        switch name {
+        case standard: "Mặc định của macOS"
+        case none: "Không có âm thanh"
+        default: name
+        }
+    }
+}
+
 struct Workspace: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
@@ -333,6 +413,21 @@ struct Account: Codable, Identifiable, Hashable {
     var proxy: ProxySettings?
     var webRTC: WebRTCPolicy = .normal
     var workspaceID: UUID?
+    var color: AccountColor?
+    /// Free text shown in the tooltip and settings, e.g. which shop or phone number this is.
+    var note = ""
+    /// Light/dark for pages that follow prefers-color-scheme.
+    var appearance: PageAppearance = .system
+    /// Forced dark mode for pages without one.
+    var invertColors = false
+    var customCSS = ""
+    /// Silences ringtones and sounds played by the page itself.
+    var muteAudio = false
+    var sound = NotificationSounds.standard
+    /// Notifications from this account say only "Tin nhắn mới".
+    var hidePreview = false
+    /// Blurs the page until the mouse is over it.
+    var blurContent = false
 
     init(
         id: UUID = UUID(), serviceID: String, name: String, customURL: String? = nil,
@@ -367,6 +462,34 @@ struct Account: Codable, Identifiable, Hashable {
         proxy = try c.decodeIfPresent(ProxySettings.self, forKey: .proxy)
         webRTC = try c.decodeIfPresent(WebRTCPolicy.self, forKey: .webRTC) ?? .normal
         workspaceID = try c.decodeIfPresent(UUID.self, forKey: .workspaceID)
+        color = try c.decodeIfPresent(AccountColor.self, forKey: .color)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        appearance = try c.decodeIfPresent(PageAppearance.self, forKey: .appearance) ?? .system
+        invertColors = try c.decodeIfPresent(Bool.self, forKey: .invertColors) ?? false
+        customCSS = try c.decodeIfPresent(String.self, forKey: .customCSS) ?? ""
+        muteAudio = try c.decodeIfPresent(Bool.self, forKey: .muteAudio) ?? false
+        sound = try c.decodeIfPresent(String.self, forKey: .sound) ?? NotificationSounds.standard
+        hidePreview = try c.decodeIfPresent(Bool.self, forKey: .hidePreview) ?? false
+        blurContent = try c.decodeIfPresent(Bool.self, forKey: .blurContent) ?? false
+    }
+
+    /// Inverting a page that already has a dark theme would make it light again, so an
+    /// inverted page is always rendered light first.
+    var effectiveAppearance: PageAppearance { invertColors ? .light : appearance }
+
+    /// CSS the app adds to every page of this account.
+    var pageCSS: String {
+        var parts: [String] = []
+        if invertColors {
+            parts.append("html{filter:invert(1) hue-rotate(180deg)!important;background:#fff!important}"
+                + "img,video,picture,canvas,iframe,embed,object,[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}")
+        }
+        if blurContent {
+            parts.append("body{filter:blur(16px)!important;transition:filter .12s}html:hover body{filter:none!important}")
+        }
+        let custom = customCSS.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { parts.append(custom) }
+        return parts.joined(separator: "\n")
     }
 
     /// Changing these needs a fresh web view: WebKit reads them only when the page is created.
@@ -429,6 +552,9 @@ struct AppSettings: Codable, Equatable {
     var lockWithScreen = true
     /// Shows or hides ChatDock from any app; nil = off.
     var globalHotKey: HotKeyCombo?
+    /// When off the inbox keeps only who wrote, not the message text.
+    var inboxSaveText = true
+    var showSenderPictures = true
 
     init() {}
 
@@ -470,6 +596,8 @@ struct AppSettings: Codable, Equatable {
         autoLockMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 15
         lockWithScreen = try c.decodeIfPresent(Bool.self, forKey: .lockWithScreen) ?? true
         globalHotKey = try c.decodeIfPresent(HotKeyCombo.self, forKey: .globalHotKey)
+        inboxSaveText = try c.decodeIfPresent(Bool.self, forKey: .inboxSaveText) ?? true
+        showSenderPictures = try c.decodeIfPresent(Bool.self, forKey: .showSenderPictures) ?? true
     }
 }
 
