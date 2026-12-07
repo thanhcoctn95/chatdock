@@ -72,12 +72,28 @@ private struct MenuBarPopover: View {
             HStack {
                 Text("ChatDock").font(.headline)
                 Spacer()
-                if model.quietNow {
+                if let status = model.doNotDisturbStatus {
+                    Label(status, systemImage: "moon.fill").font(.caption).foregroundStyle(.secondary)
+                } else if model.quietNow {
                     Label("Giờ yên lặng", systemImage: "moon.fill").font(.caption).foregroundStyle(.secondary)
+                } else if !model.focusHidden.isEmpty {
+                    Label("Đang tập trung", systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
                 }
-                Toggle(isOn: $model.settings.doNotDisturb) { Image(systemName: "moon") }
-                    .toggleStyle(.button)
-                    .help("Không làm phiền")
+                Menu {
+                    ForEach(DoNotDisturbPreset.allCases) { preset in
+                        Button(preset.label) { model.setDoNotDisturb(preset) }
+                    }
+                    if model.settings.doNotDisturb {
+                        Divider()
+                        Button("Tắt Không làm phiền") { model.setDoNotDisturb(nil) }
+                    }
+                } label: {
+                    Image(systemName: model.settings.doNotDisturb ? "moon.fill" : "moon")
+                } primaryAction: {
+                    model.setDoNotDisturb(model.settings.doNotDisturb ? nil : .untilOff)
+                }
+                .fixedSize()
+                .help("Không làm phiền: bấm để bật/tắt, mũi tên để chọn thời gian")
             }
             .padding(12)
             Divider()
@@ -98,7 +114,7 @@ private struct MenuBarPopover: View {
             } else {
                 ScrollView {
                     VStack(spacing: 2) {
-                        ForEach(model.accounts) { account in accountRow(account) }
+                        ForEach(model.accounts.filter { !model.focusHidden.contains($0.id) }) { account in accountRow(account) }
                     }
                     .padding(6)
                 }
@@ -149,7 +165,9 @@ private struct MenuBarPopover: View {
     @ViewBuilder
     private var recent: some View {
         let _ = model.inboxRevision
-        let entries = model.settings.notificationPreview ? model.inbox.list(search: "", unreadOnly: true, limit: 4) : []
+        let entries = model.settings.notificationPreview
+            ? model.inbox.list(search: "", unreadOnly: true, limit: 8).filter { !model.focusHidden.contains($0.accountID) }.prefix(4).map { $0 }
+            : []
         if !entries.isEmpty {
             Divider()
             VStack(alignment: .leading, spacing: 6) {

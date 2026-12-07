@@ -1,3 +1,4 @@
+import Network
 import WebKit
 import XCTest
 @testable import ChatDock
@@ -176,6 +177,43 @@ final class ScriptsTests: XCTestCase {
         await wait { recorder.messages.contains { $0.body["title"] as? String == "fake" } }
         let fake = try XCTUnwrap(recorder.messages.first { $0.body["title"] as? String == "fake" })
         XCTAssertFalse(fake.mainFrame)
+    }
+
+    /// The shim's WebSocket stays a real WebSocket for the page and reports how many are open.
+    func testShimCountsOpenWebSockets() async throws {
+        let parameters = NWParameters.tcp
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let listener = try NWListener(using: parameters, on: .any)
+        listener.newConnectionHandler = { $0.start(queue: .global()) }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        var port = 0
+        for _ in 0..<100 {
+            if let value = listener.port?.rawValue, value != 0 { port = Int(value); break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotEqual(port, 0)
+
+        let (webView, recorder) = makeWebView(probe: .title)
+        webView.loadHTMLString("<title>x</title>", baseURL: URL(string: "http://localhost/")!)
+        await wait { recorder.last("hello") != nil }
+        let shape = try await webView.evaluateJavaScript("""
+            window.__ws = new WebSocket('ws://127.0.0.1:\(port)/');
+            [window.__ws instanceof WebSocket, WebSocket.OPEN, WebSocket.name, typeof window.__ws.send].join()
+            """)
+        XCTAssertEqual(shape as? String, "true,1,WebSocket,function")
+        await wait { (recorder.last("realtime")?["open"] as? NSNumber)?.intValue == 1 }
+        XCTAssertEqual((recorder.last("realtime")?["open"] as? NSNumber)?.intValue, 1)
+
+        _ = try await webView.evaluateJavaScript("window.__ws.close(); 0")
+        await wait { (recorder.last("realtime")?["open"] as? NSNumber)?.intValue == 0 }
+        XCTAssertEqual((recorder.last("realtime")?["open"] as? NSNumber)?.intValue, 0)
+
+        // A socket that never opens is not counted.
+        let before = recorder.messages.count { $0.body["type"] as? String == "realtime" }
+        _ = try await webView.evaluateJavaScript("new WebSocket('ws://127.0.0.1:1/'); 0")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(recorder.messages.count { $0.body["type"] as? String == "realtime" }, before)
     }
 
     func testMessengerCountsUnreadConversationsNotTitle() async {

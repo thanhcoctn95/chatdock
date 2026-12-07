@@ -23,7 +23,7 @@ struct MainToolbar: ToolbarContent {
             } label: {
                 Image(systemName: "sidebar.left")
             }
-            .help(model.settings.sidebarExpanded ? "Thu gọn thanh bên (⌃⌘S)" : "Mở rộng thanh bên (⌃⌘S)")
+            .help(model.withShortcut(model.settings.sidebarExpanded ? "Thu gọn thanh bên" : "Mở rộng thanh bên", .toggleSidebar))
         }
         ToolbarItem(placement: .navigation) {
             ToolbarTitle(model: model)
@@ -34,10 +34,10 @@ struct MainToolbar: ToolbarContent {
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: "magnifyingglass")
-                    Text("⌘K").font(.caption).foregroundStyle(.secondary)
+                    Text(model.shortcutLabel(.palette)).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .help("Bảng lệnh: chuyển tài khoản, chạy lệnh (⌘K)")
+            .help(model.withShortcut("Bảng lệnh: chuyển tài khoản, chạy lệnh", .palette))
 
             DownloadsButton(center: model.downloads, open: $model.showingDownloads)
 
@@ -46,7 +46,7 @@ struct MainToolbar: ToolbarContent {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .help("Tải lại trang (⌘R)")
+            .help(model.withShortcut("Tải lại trang", .reload))
             .disabled(model.selectedID == nil)
 
             if let account = model.selectedAccount {
@@ -312,7 +312,7 @@ struct CommandPalette: View {
 
     private var commands: [Command] {
         let visible = model.visibleAccounts
-        var list: [Command] = model.accounts.map { account in
+        var list: [Command] = model.accounts.filter { !model.focusHidden.contains($0.id) }.map { account in
             let index = visible.firstIndex { $0.id == account.id }
             var detail = account.service.isCustom ? (account.defaultURL.host ?? "") : account.service.name
             if let workspace = model.workspace(account.workspaceID) { detail += " · \(workspace.name)" }
@@ -336,20 +336,25 @@ struct CommandPalette: View {
         list.append(Command(id: "workspace-new", title: "Tạo nhóm làm việc…", symbol: "folder.badge.plus") {
             model.promptNewWorkspace(moving: nil)
         })
-        list.append(Command(id: "add", title: "Thêm dịch vụ…", shortcut: "⌘N", symbol: "plus") { model.showingAddAccount = true })
-        list.append(Command(id: "inbox", title: "Hộp thư thông báo", shortcut: "⇧⌘I", symbol: "tray.full") { model.panel = .inbox })
+        list.append(Command(id: "add", title: "Thêm dịch vụ…", shortcut: model.shortcutLabel(.addAccount), symbol: "plus") { model.showingAddAccount = true })
+        list.append(Command(id: "inbox", title: "Hộp thư thông báo", shortcut: model.shortcutLabel(.inbox), symbol: "tray.full") { model.panel = .inbox })
         list.append(Command(
             id: "dnd", title: model.settings.doNotDisturb ? "Tắt Không làm phiền" : "Bật Không làm phiền",
-            shortcut: "⇧⌘D", symbol: "moon"
-        ) { model.settings.doNotDisturb.toggle() })
-        list.append(Command(id: "settings", title: "Cài đặt", shortcut: "⌘,", symbol: "gearshape") { model.showSettings() })
+            detail: model.doNotDisturbStatus ?? "", shortcut: model.shortcutLabel(.doNotDisturb), symbol: "moon"
+        ) { model.setDoNotDisturb(model.settings.doNotDisturb ? nil : .untilOff) })
+        for preset in DoNotDisturbPreset.allCases where preset != .untilOff {
+            list.append(Command(id: "dnd-\(preset.rawValue)", title: "Không làm phiền: \(preset.label.lowercased())", symbol: "moon.zzz") {
+                model.setDoNotDisturb(preset)
+            })
+        }
+        list.append(Command(id: "settings", title: "Cài đặt", shortcut: model.shortcutLabel(.settings), symbol: "gearshape") { model.showSettings() })
         if model.totalUnread > 0 {
-            list.insert(Command(id: "next-unread", title: "Tin chưa đọc tiếp theo", shortcut: "⌘J", symbol: "envelope.badge") {
+            list.insert(Command(id: "next-unread", title: "Tin chưa đọc tiếp theo", shortcut: model.shortcutLabel(.nextUnread), symbol: "envelope.badge") {
                 model.selectNextUnread()
-            }, at: model.accounts.count)
+            }, at: list.firstIndex { !$0.id.hasPrefix("account-") } ?? list.count)
         }
         if model.settings.lockEnabled {
-            list.append(Command(id: "lock", title: "Khoá ChatDock", shortcut: "⌃⌘L", symbol: "lock") { model.lock() })
+            list.append(Command(id: "lock", title: "Khoá ChatDock", shortcut: model.shortcutLabel(.lock), symbol: "lock") { model.lock() })
         }
         for section in SettingsSection.allCases {
             list.append(Command(id: "settings-\(section.rawValue)", title: "Cài đặt › \(section.title)", symbol: section.symbol) {
@@ -358,16 +363,16 @@ struct CommandPalette: View {
         }
         if let account = model.selectedAccount {
             let name = account.name
-            list.append(Command(id: "reload", title: "Tải lại \(name)", shortcut: "⌘R", symbol: "arrow.clockwise") { model.reload(account.id) })
+            list.append(Command(id: "reload", title: "Tải lại \(name)", shortcut: model.shortcutLabel(.reload), symbol: "arrow.clockwise") { model.reload(account.id) })
             if model.awake.contains(account.id) {
-                list.append(Command(id: "find", title: "Tìm trong trang \(name)", shortcut: "⌘F", symbol: "text.magnifyingglass") { model.showFind() })
+                list.append(Command(id: "find", title: "Tìm trong trang \(name)", shortcut: model.shortcutLabel(.find), symbol: "text.magnifyingglass") { model.showFind() })
             }
             list.append(Command(id: "home", title: "Về trang chủ của \(name)", symbol: "house") { model.goHome(account.id) })
             if model.awake.contains(account.id) {
                 list.append(Command(id: "sleep", title: "Cho \(name) ngủ", symbol: "moon.zzz") { model.requestSleep(account.id) })
             }
             list.append(Command(id: "duplicate", title: "Nhân bản \(name)", symbol: "plus.square.on.square") { model.duplicate(account.id) })
-            list.append(Command(id: "edit", title: "Cài đặt tài khoản \(name)…", shortcut: "⌥⌘E", symbol: "slider.horizontal.3") { model.editingAccount = account })
+            list.append(Command(id: "edit", title: "Cài đặt tài khoản \(name)…", shortcut: model.shortcutLabel(.editAccount), symbol: "slider.horizontal.3") { model.editingAccount = account })
         }
         list.append(Command(id: "downloads", title: "Tải xuống", symbol: "arrow.down.circle") { model.showingDownloads = true })
         list.append(Command(id: "downloads-folder", title: "Mở thư mục lưu tệp tải về", symbol: "folder") { model.openDownloadsFolder() })

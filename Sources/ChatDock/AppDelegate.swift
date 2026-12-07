@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private let accountMenu = NSMenu(title: "Tài khoản")
     private var cancellables = Set<AnyCancellable>()
+    /// Menu items whose shortcut the user can change, updated when Settings › Phím tắt changes.
+    private var shortcutItems: [ShortcutAction: NSMenuItem] = [:]
     private var statusBar: StatusBarController?
 
     /// The notification delegate must exist before launch finishes, or a click on a banner that
@@ -55,12 +57,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.window = window
 
         buildMainMenu()
-        Publishers.CombineLatest3(model.$accounts, model.$workspaces, model.$currentWorkspaceID)
+        Publishers.CombineLatest4(model.$accounts, model.$workspaces, model.$currentWorkspaceID, model.$focusHidden)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.rebuildAccountMenu(self.model.visibleAccounts)
             }
+            .store(in: &cancellables)
+        model.$settings
+            .map { settings in ShortcutAction.allCases.map { settings.shortcut($0) } }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.applyShortcuts() }
             .store(in: &cancellables)
 
         model.bootstrap()
@@ -195,7 +203,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func nextAccount(_ sender: Any?) { model.selectNeighbor(1) }
     @objc func previousAccount(_ sender: Any?) { model.selectNeighbor(-1) }
     @objc func sleepAccount(_ sender: Any?) { if let id = model.selectedID { model.requestSleep(id) } }
-    @objc func toggleDoNotDisturb(_ sender: Any?) { model.settings.doNotDisturb.toggle() }
+    @objc func toggleDoNotDisturb(_ sender: Any?) { model.setDoNotDisturb(model.settings.doNotDisturb ? nil : .untilOff) }
+    @objc func doNotDisturbPreset(_ sender: NSMenuItem) {
+        model.setDoNotDisturb(DoNotDisturbPreset.allCases.first { $0.rawValue == sender.representedObject as? String })
+    }
     @objc func showPalette(_ sender: Any?) {
         guard !model.locked else { return }
         model.showMainWindow()
@@ -237,14 +248,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return item
     }
 
+    /// A menu item with the shortcut chosen for `shortcut` in Settings › Phím tắt.
+    private func item(_ title: String, _ action: Selector, shortcut: ShortcutAction) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        shortcutItems[shortcut] = item
+        apply(model.settings.shortcut(shortcut), to: item)
+        return item
+    }
+
+    private func apply(_ combo: HotKeyCombo?, to item: NSMenuItem) {
+        item.keyEquivalent = combo?.menuKeyEquivalent ?? ""
+        item.keyEquivalentModifierMask = combo?.flags ?? []
+    }
+
+    private func applyShortcuts() {
+        for (action, item) in shortcutItems { apply(model.settings.shortcut(action), to: item) }
+    }
+
     private func buildMainMenu() {
         let main = NSMenu()
 
         let appMenu = NSMenu(title: "ChatDock")
         appMenu.addItem(item("Giới thiệu ChatDock", #selector(showAbout(_:))))
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Cài đặt…", #selector(showSettings(_:)), ","))
-        appMenu.addItem(item("Khoá ChatDock", #selector(lockApp(_:)), "l", [.command, .control]))
+        appMenu.addItem(item("Cài đặt…", #selector(showSettings(_:)), shortcut: .settings))
+        appMenu.addItem(item("Khoá ChatDock", #selector(lockApp(_:)), shortcut: .lock))
         appMenu.addItem(.separator())
         appMenu.addItem(item("Ẩn ChatDock", #selector(NSApplication.hide(_:)), "h"))
         appMenu.addItem(item("Ẩn ứng dụng khác", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
@@ -265,7 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(.separator())
 
         let find = NSMenu(title: "Tìm")
-        find.addItem(item("Tìm trong trang…", #selector(showFind(_:)), "f"))
+        find.addItem(item("Tìm trong trang…", #selector(showFind(_:)), shortcut: .find))
         find.addItem(item("Tìm tiếp", #selector(findNext(_:)), "g"))
         find.addItem(item("Tìm trước", #selector(findPrevious(_:)), "g", [.command, .shift]))
         edit.addItem(submenu(find))
@@ -293,20 +321,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         add(edit, to: main)
 
         let view = NSMenu(title: "Xem")
-        view.addItem(item("Bảng lệnh…", #selector(showPalette(_:)), "k"))
-        view.addItem(item("Thu gọn/mở rộng thanh bên", #selector(toggleChatDockSidebar(_:)), "s", [.command, .control]))
+        view.addItem(item("Bảng lệnh…", #selector(showPalette(_:)), shortcut: .palette))
+        view.addItem(item("Thu gọn/mở rộng thanh bên", #selector(toggleChatDockSidebar(_:)), shortcut: .toggleSidebar))
         view.addItem(.separator())
-        view.addItem(item("Tải lại trang", #selector(reloadPage(_:)), "r"))
-        view.addItem(item("Về trang chủ", #selector(goHome(_:)), "h", [.command, .shift]))
-        view.addItem(item("Quay lại", #selector(goBack(_:)), "["))
-        view.addItem(item("Tiến tới", #selector(goForward(_:)), "]"))
+        view.addItem(item("Tải lại trang", #selector(reloadPage(_:)), shortcut: .reload))
+        view.addItem(item("Về trang chủ", #selector(goHome(_:)), shortcut: .home))
+        view.addItem(item("Quay lại", #selector(goBack(_:)), shortcut: .back))
+        view.addItem(item("Tiến tới", #selector(goForward(_:)), shortcut: .forward))
         view.addItem(.separator())
         view.addItem(item("Phóng to", #selector(zoomIn(_:)), "="))
         view.addItem(item("Thu nhỏ", #selector(zoomOut(_:)), "-"))
         view.addItem(item("Cỡ thật", #selector(zoomReset(_:)), "0"))
         view.addItem(.separator())
-        view.addItem(item("Hộp thư thông báo", #selector(toggleInbox(_:)), "i", [.command, .shift]))
-        view.addItem(item("Không làm phiền", #selector(toggleDoNotDisturb(_:)), "d", [.command, .shift]))
+        view.addItem(item("Hộp thư thông báo", #selector(toggleInbox(_:)), shortcut: .inbox))
+        view.addItem(item("Không làm phiền", #selector(toggleDoNotDisturb(_:)), shortcut: .doNotDisturb))
+        let presets = NSMenu(title: "Không làm phiền trong…")
+        for preset in DoNotDisturbPreset.allCases where preset != .untilOff {
+            let entry = item(preset.label, #selector(doNotDisturbPreset(_:)))
+            entry.representedObject = preset.rawValue
+            presets.addItem(entry)
+        }
+        view.addItem(submenu(presets))
         view.addItem(.separator())
         view.addItem(item("Toàn màn hình", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
         add(view, to: main)
@@ -338,16 +373,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func rebuildAccountMenu(_ accounts: [Account]) {
         accountMenu.removeAllItems()
-        accountMenu.addItem(item("Thêm tài khoản…", #selector(addAccount(_:)), "n"))
-        accountMenu.addItem(item("Cài đặt tài khoản này…", #selector(editAccount(_:)), "e", [.command, .option]))
-        accountMenu.addItem(item("Tin chưa đọc tiếp theo", #selector(nextUnread(_:)), "j"))
+        accountMenu.addItem(item("Thêm tài khoản…", #selector(addAccount(_:)), shortcut: .addAccount))
+        accountMenu.addItem(item("Cài đặt tài khoản này…", #selector(editAccount(_:)), shortcut: .editAccount))
+        accountMenu.addItem(item("Tin chưa đọc tiếp theo", #selector(nextUnread(_:)), shortcut: .nextUnread))
         accountMenu.addItem(item("Cho tài khoản này ngủ", #selector(sleepAccount(_:))))
         accountMenu.addItem(item("Nhân bản tài khoản này", #selector(duplicateAccount(_:))))
         accountMenu.addItem(.separator())
-        let up = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!))
-        let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
-        accountMenu.addItem(item("Tài khoản trước", #selector(previousAccount(_:)), up, [.command, .option]))
-        accountMenu.addItem(item("Tài khoản tiếp theo", #selector(nextAccount(_:)), down, [.command, .option]))
+        accountMenu.addItem(item("Tài khoản trước", #selector(previousAccount(_:)), shortcut: .previousAccount))
+        accountMenu.addItem(item("Tài khoản tiếp theo", #selector(nextAccount(_:)), shortcut: .nextAccount))
         if !model.workspaces.isEmpty {
             accountMenu.addItem(.separator())
             let all = item("Tất cả tài khoản", #selector(selectWorkspace(_:)), "0", [.command, .control])

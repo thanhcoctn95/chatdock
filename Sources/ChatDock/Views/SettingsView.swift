@@ -148,7 +148,15 @@ private struct GeneralSettings: View {
             } header: {
                 Text("Ngủ và tiết kiệm RAM")
             } footer: {
-                Text("Áp dụng cho tài khoản “Ngủ khi không dùng”. Khi vượt giới hạn, tài khoản nền lâu không dùng nhất sẽ ngủ. Tài khoản đang xem, đang gọi, đang tải tệp, đang mở cửa sổ đăng nhập hoặc đặt “Luôn chạy” không bao giờ bị cho ngủ, nên đôi khi số tài khoản thức vượt giới hạn.")
+                Text("Áp dụng cho tài khoản “Ngủ khi không dùng”. Tài khoản “Ngủ sâu” không mở lúc khởi động, chỉ tải khi bạn bấm vào và ngủ lại khoảng một phút sau khi chuyển sang tài khoản khác. Khi vượt giới hạn, tài khoản nền lâu không dùng nhất sẽ ngủ. Tài khoản đang xem, đang gọi, đang tải tệp, đang mở cửa sổ đăng nhập hoặc đặt “Luôn chạy” không bao giờ bị cho ngủ, nên đôi khi số tài khoản thức vượt giới hạn.")
+                    .settingsFooter()
+            }
+            Section {
+                Toggle("Tự tải lại trang khi mất kết nối", isOn: $model.settings.autoReconnect)
+            } header: {
+                Text("Kết nối")
+            } footer: {
+                Text("Khi mạng có lại, trang tải lỗi được tải lại ngay; mất mạng từ một phút trở lên thì các trang chạy nền cũng được tải lại. Trang mất kết nối thời gian thực (WebSocket) hơn hai phút được tải lại, mỗi tài khoản tối đa 10 phút một lần. Proxy của tài khoản được kiểm tra mỗi phút; proxy chết hiện dấu chấm than cam, có lại thì trang tự tải lại. Trang đang xem, đang gọi hoặc đang tải tệp không bị tải lại giữa chừng.")
                     .settingsFooter()
             }
             Section {
@@ -274,7 +282,12 @@ private struct AccountsSettings: View {
         if let workspace = model.workspace(account.workspaceID) { parts.append(workspace.name) }
         if let proxy = account.proxy { parts.append("Proxy \(proxy.summary)") }
         parts.append(model.awake.contains(account.id) ? "Đang chạy" : "Đang ngủ")
-        parts.append(account.sleepPolicy == .smart ? "Tự ngủ" : "Luôn chạy")
+        switch account.sleepPolicy {
+        case .alwaysAwake: parts.append("Luôn chạy")
+        case .smart: parts.append("Tự ngủ")
+        case .deep: parts.append("Ngủ sâu")
+        }
+        if model.proxyDown.contains(account.id) { parts.append("Proxy không kết nối được") }
         if !account.notificationsEnabled { parts.append("Tắt thông báo") }
         return parts.joined(separator: " · ")
     }
@@ -603,34 +616,32 @@ private struct NotificationSettings: View {
 
 private struct FocusSettings: View {
     @EnvironmentObject private var model: AppModel
-    private let weekdays = [(2, "T2"), (3, "T3"), (4, "T4"), (5, "T5"), (6, "T6"), (7, "T7"), (1, "CN")]
 
     var body: some View {
         Form {
             Section {
-                Toggle("Không làm phiền", isOn: $model.settings.doNotDisturb)
+                Toggle("Không làm phiền", isOn: Binding(
+                    get: { model.settings.doNotDisturb },
+                    set: { model.setDoNotDisturb($0 ? .untilOff : nil) }
+                ))
+                LabeledContent("Bật trong một khoảng") {
+                    HStack {
+                        ForEach(DoNotDisturbPreset.allCases.filter { $0 != .untilOff }) { preset in
+                            Button(preset.label) { model.setDoNotDisturb(preset) }
+                        }
+                    }
+                }
             } footer: {
-                Text("Thông báo vẫn được lưu vào hộp thư, chỉ không hiện lên màn hình. Bật nhanh bằng ⇧⌘D hoặc nút mặt trăng ở thanh bên.")
+                Text((model.doNotDisturbStatus.map { "Đang bật: \($0.prefix(1).lowercased() + $0.dropFirst()). " } ?? "")
+                    + "Thông báo vẫn được lưu vào hộp thư, chỉ không hiện lên màn hình. Bật nhanh bằng \(model.shortcutLabel(.doNotDisturb).isEmpty ? "" : model.shortcutLabel(.doNotDisturb) + " hoặc ")nút mặt trăng ở thanh bên (nhấn chuột phải để chọn thời gian).")
                     .settingsFooter()
             }
             Section {
                 Toggle("Tự tắt thông báo theo lịch", isOn: $model.settings.quietHoursEnabled)
                 if model.settings.quietHoursEnabled {
-                    DatePicker("Từ", selection: time(\.quietStart), displayedComponents: .hourAndMinute)
-                    DatePicker("Đến", selection: time(\.quietEnd), displayedComponents: .hourAndMinute)
-                    LabeledContent("Các ngày") {
-                        HStack(spacing: 4) {
-                            ForEach(weekdays, id: \.0) { day, label in
-                                Toggle(label, isOn: Binding(
-                                    get: { model.settings.quietDays.contains(day) },
-                                    set: { on in
-                                        if on { model.settings.quietDays.insert(day) } else { model.settings.quietDays.remove(day) }
-                                    }
-                                ))
-                                .toggleStyle(.button)
-                            }
-                        }
-                    }
+                    DatePicker("Từ", selection: minutesAsDate($model.settings.quietStart), displayedComponents: .hourAndMinute)
+                    DatePicker("Đến", selection: minutesAsDate($model.settings.quietEnd), displayedComponents: .hourAndMinute)
+                    LabeledContent("Các ngày") { WeekdayPicker(days: $model.settings.quietDays) }
                 }
             } header: {
                 Text("Giờ yên lặng")
@@ -640,95 +651,271 @@ private struct FocusSettings: View {
                         .settingsFooter()
                 }
             }
+            ForEach(model.settings.focusSchedules) { schedule in
+                Section {
+                    FocusScheduleEditor(id: schedule.id)
+                } header: {
+                    Text(schedule.name.isEmpty ? "Lịch tập trung" : "Lịch tập trung: \(schedule.name)")
+                }
+            }
+            Section {
+                Button("Thêm lịch tập trung") {
+                    var schedule = FocusSchedule()
+                    if !model.settings.focusSchedules.isEmpty { schedule.name = "Lịch \(model.settings.focusSchedules.count + 1)" }
+                    model.settings.focusSchedules.append(schedule)
+                }
+            } header: {
+                if model.settings.focusSchedules.isEmpty { Text("Lịch tập trung") }
+            } footer: {
+                Text("Trong giờ của lịch, các tài khoản được chọn biến khỏi thanh bên, bảng lệnh, số trên Dock và thanh menu. Trang vẫn chạy; thông báo của chúng không hiện mà được lưu trong hộp thư, rồi gom thành một thông báo cho mỗi tài khoản khi hết giờ. Lịch qua nửa đêm thuộc về ngày bắt đầu.")
+                    .settingsFooter()
+            }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
     }
+}
 
-    private func time(_ key: WritableKeyPath<AppSettings, Int>) -> Binding<Date> {
-        Binding {
-            Calendar.current.date(
-                bySettingHour: model.settings[keyPath: key] / 60, minute: model.settings[keyPath: key] % 60,
-                second: 0, of: Date()
-            ) ?? Date()
-        } set: { date in
-            let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
-            model.settings[keyPath: key] = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+private struct WeekdayPicker: View {
+    @Binding var days: Set<Int>
+    private let weekdays = [(2, "T2"), (3, "T3"), (4, "T4"), (5, "T5"), (6, "T6"), (7, "T7"), (1, "CN")]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(weekdays, id: \.0) { day, label in
+                Toggle(label, isOn: Binding(
+                    get: { days.contains(day) },
+                    set: { on in if on { days.insert(day) } else { days.remove(day) } }
+                ))
+                .toggleStyle(.button)
+            }
         }
+    }
+}
+
+/// Rows of one focus schedule; edits go straight into Settings.
+private struct FocusScheduleEditor: View {
+    @EnvironmentObject private var model: AppModel
+    let id: UUID
+    @State private var confirmDelete = false
+
+    var body: some View {
+        let schedule = model.settings.focusSchedules.first { $0.id == id } ?? FocusSchedule()
+        TextField("Tên lịch", text: binding(\.name), prompt: Text("Giờ làm việc"))
+        Toggle("Bật lịch này", isOn: binding(\.enabled))
+        DatePicker("Từ", selection: minutesAsDate(binding(\.start)), displayedComponents: .hourAndMinute)
+        DatePicker("Đến", selection: minutesAsDate(binding(\.end)), displayedComponents: .hourAndMinute)
+        LabeledContent("Các ngày") { WeekdayPicker(days: binding(\.days)) }
+        LabeledContent("Ẩn các tài khoản") {
+            Menu {
+                ForEach(model.accounts) { account in
+                    Toggle(account.name, isOn: Binding(
+                        get: { schedule.hiddenAccounts.contains(account.id) },
+                        set: { on in
+                            var hidden = schedule.hiddenAccounts
+                            if on { hidden.insert(account.id) } else { hidden.remove(account.id) }
+                            binding(\.hiddenAccounts).wrappedValue = hidden
+                        }
+                    ))
+                }
+            } label: {
+                Text(summary(schedule))
+            }
+            .fixedSize()
+        }
+        HStack {
+            Text(status(schedule)).foregroundStyle(.secondary)
+            Spacer()
+            Button("Xoá lịch…", role: .destructive) { confirmDelete = true }
+        }
+        .confirmationDialog("Xoá lịch “\(schedule.name)”?", isPresented: $confirmDelete) {
+            Button("Xoá lịch", role: .destructive) { model.settings.focusSchedules.removeAll { $0.id == id } }
+        }
+    }
+
+    private func binding<Value>(_ key: WritableKeyPath<FocusSchedule, Value>) -> Binding<Value> {
+        Binding {
+            (model.settings.focusSchedules.first { $0.id == id } ?? FocusSchedule())[keyPath: key]
+        } set: { value in
+            guard let index = model.settings.focusSchedules.firstIndex(where: { $0.id == id }) else { return }
+            model.settings.focusSchedules[index][keyPath: key] = value
+        }
+    }
+
+    private func summary(_ schedule: FocusSchedule) -> String {
+        let names = model.accounts.filter { schedule.hiddenAccounts.contains($0.id) }.map(\.name)
+        switch names.count {
+        case 0: return "Chọn tài khoản…"
+        case 1...2: return names.joined(separator: ", ")
+        default: return "\(names.count) tài khoản"
+        }
+    }
+
+    private func status(_ schedule: FocusSchedule) -> String {
+        if !schedule.enabled { return "Đang tắt" }
+        if !schedule.hiddenAccounts.contains(where: { id in model.accounts.contains { $0.id == id } }) {
+            return "Chưa chọn tài khoản nào"
+        }
+        return schedule.isActive(at: Date()) ? "Đang áp dụng" : "Ngoài giờ của lịch"
+    }
+}
+
+/// Minutes after midnight as a time of day for a DatePicker.
+private func minutesAsDate(_ minutes: Binding<Int>) -> Binding<Date> {
+    Binding {
+        Calendar.current.date(bySettingHour: minutes.wrappedValue / 60, minute: minutes.wrappedValue % 60, second: 0, of: Date()) ?? Date()
+    } set: { date in
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        minutes.wrappedValue = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
     }
 }
 
 private struct ShortcutsSettings: View {
     @EnvironmentObject private var model: AppModel
+    /// The last shortcut that could not be used, shown under its group.
+    @State private var problem: (group: String, text: String)?
 
-    private let groups: [(String, [(String, String)])] = [
-        ("Tài khoản", [
-            ("⌘1 … ⌘9", "Chuyển tới tài khoản 1–9 của nhóm đang xem"),
-            ("⌥⌘↑ / ⌥⌘↓", "Tài khoản trước / tiếp theo"),
-            ("⌘J", "Tài khoản có tin chưa đọc tiếp theo"),
-            ("⌘N", "Thêm dịch vụ"),
-            ("⌥⌘E", "Cài đặt tài khoản đang mở"),
-        ]),
-        ("Nhóm làm việc", [
-            ("⌃⌘0", "Tất cả tài khoản"),
-            ("⌃⌘1 … ⌃⌘9", "Chuyển tới nhóm 1–9"),
-        ]),
-        ("Cửa sổ", [
-            ("⌘K", "Bảng lệnh"),
-            ("⌃⌘S", "Thu gọn/mở rộng thanh bên"),
-            ("⇧⌘I", "Hộp thư thông báo"),
-            ("⇧⌘D", "Không làm phiền"),
-            ("⌃⌘L", "Khoá ChatDock"),
-            ("⌘,", "Cài đặt"),
-            ("⌃⌘F", "Toàn màn hình"),
-        ]),
-        ("Trang", [
-            ("⌘R", "Tải lại"),
-            ("⇧⌘H", "Về trang chủ"),
-            ("⌘[ / ⌘]", "Quay lại / Tiến tới"),
-            ("⌘= / ⌘- / ⌘0", "Phóng to / Thu nhỏ / Cỡ thật"),
-            ("⌘F", "Tìm trong trang"),
-            ("⌘G / ⇧⌘G", "Kết quả tiếp theo / trước"),
-            ("⌘;", "Kiểm tra chính tả"),
-        ]),
+    private let fixed: [(String, String)] = [
+        ("⌘1 … ⌘9", "Chuyển tới tài khoản 1–9 của nhóm đang xem"),
+        ("⌃⌘0", "Tất cả tài khoản"),
+        ("⌃⌘1 … ⌃⌘9", "Chuyển tới nhóm 1–9"),
+        ("⌃⌘F", "Toàn màn hình"),
+        ("⌘= / ⌘- / ⌘0", "Phóng to / Thu nhỏ / Cỡ thật"),
+        ("⌘G / ⇧⌘G", "Kết quả tìm tiếp theo / trước"),
+        ("⌘;", "Kiểm tra chính tả"),
     ]
 
     var body: some View {
         Form {
             Section {
                 LabeledContent("Hiện/ẩn ChatDock từ mọi ứng dụng") {
-                    HotKeyRecorder(combo: $model.settings.globalHotKey)
+                    HotKeyRecorder(combo: globalBinding)
                 }
             } header: {
                 Text("Phím tắt toàn cục")
             } footer: {
                 Group {
-                    if model.hotKeyConflict, let combo = model.settings.globalHotKey {
+                    if let problem, problem.group == "global" {
+                        Text(problem.text).foregroundStyle(.red)
+                    } else if model.hotKeyConflict, let combo = model.settings.globalHotKey {
                         Text("\(combo.display) đang được ứng dụng khác dùng. Hãy chọn tổ hợp khác.")
                             .foregroundStyle(.red)
                     } else {
-                        Text("Bấm ô bên phải rồi nhấn tổ hợp phím có ⌘, ⌥ hoặc ⌃. Esc để huỷ.")
+                        Text("Bấm ô bên phải rồi nhấn tổ hợp phím có ⌘, ⌥ hoặc ⌃. Esc để huỷ, Delete để xoá.")
                             .foregroundStyle(.secondary)
                     }
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(groups, id: \.0) { group in
-                Section(group.0) {
-                    ForEach(group.1, id: \.0) { keys, action in
-                        LabeledContent(action) {
-                            Text(keys).font(.body.monospaced()).foregroundStyle(.secondary)
+            ForEach(ShortcutAction.groups, id: \.self) { group in
+                Section {
+                    ForEach(ShortcutAction.allCases.filter { $0.group == group }) { action in
+                        LabeledContent(action.title) {
+                            HStack(spacing: 4) {
+                                HotKeyRecorder(combo: binding(action))
+                                Button {
+                                    reset(action)
+                                } label: {
+                                    Image(systemName: "arrow.counterclockwise")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Về mặc định (\(action.defaultCombo.display))")
+                                .opacity(model.settings.shortcut(action) == action.defaultCombo ? 0 : 1)
+                                .disabled(model.settings.shortcut(action) == action.defaultCombo)
+                            }
                         }
                     }
+                } header: {
+                    Text(group)
+                } footer: {
+                    if let problem, problem.group == group {
+                        Text(problem.text).foregroundStyle(.red).settingsFooter()
+                    }
+                }
+            }
+            Section {
+                ForEach(fixed, id: \.0) { keys, action in
+                    LabeledContent(action) {
+                        Text(keys).font(.body.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Cố định")
+            } footer: {
+                HStack {
+                    Text("Các phím tắt này và phím tắt chuẩn của macOS (⌘Q, ⌘W, ⌘C…) không đổi được.")
+                        .settingsFooter()
+                    Button("Khôi phục tất cả mặc định") {
+                        problem = nil
+                        var settings = model.settings
+                        settings.customShortcuts = [:]
+                        settings.disabledShortcuts = []
+                        model.settings = settings
+                    }
+                    .disabled(model.settings.customShortcuts.isEmpty && model.settings.disabledShortcuts.isEmpty)
                 }
             }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
     }
-}
 
+    private func binding(_ action: ShortcutAction) -> Binding<HotKeyCombo?> {
+        Binding {
+            model.settings.shortcut(action)
+        } set: { combo in
+            var settings = model.settings
+            guard let combo else {
+                problem = nil
+                settings.customShortcuts[action.rawValue] = nil
+                settings.disabledShortcuts.insert(action.rawValue)
+                model.settings = settings
+                return
+            }
+            if let owner = ShortcutAction.conflict(combo, for: action, in: settings) {
+                problem = (action.group, "\(combo.display) đang dùng cho “\(owner)”. Hãy chọn tổ hợp khác.")
+                NSSound.beep()
+                return
+            }
+            problem = nil
+            settings.disabledShortcuts.remove(action.rawValue)
+            settings.customShortcuts[action.rawValue] = combo.sameKeys(as: action.defaultCombo) ? nil : combo
+            model.settings = settings
+        }
+    }
+
+    private var globalBinding: Binding<HotKeyCombo?> {
+        Binding {
+            model.settings.globalHotKey
+        } set: { combo in
+            if let combo {
+                let owner = ShortcutAction.reserved.first { $0.0.sameKeys(as: combo) }?.1
+                    ?? ShortcutAction.allCases.first { model.settings.shortcut($0)?.sameKeys(as: combo) == true }?.title
+                if let owner {
+                    problem = ("global", "\(combo.display) đang dùng cho “\(owner)” trong ChatDock. Hãy chọn tổ hợp khác.")
+                    NSSound.beep()
+                    return
+                }
+            }
+            problem = nil
+            model.settings.globalHotKey = combo
+        }
+    }
+
+    private func reset(_ action: ShortcutAction) {
+        var settings = model.settings
+        settings.customShortcuts[action.rawValue] = nil
+        settings.disabledShortcuts.remove(action.rawValue)
+        if let owner = ShortcutAction.conflict(action.defaultCombo, for: action, in: settings) {
+            problem = (action.group, "Không về mặc định được: \(action.defaultCombo.display) đang dùng cho “\(owner)”.")
+            NSSound.beep()
+            return
+        }
+        problem = nil
+        model.settings = settings
+    }
+}
 private struct PrivacySettings: View {
     @EnvironmentObject private var model: AppModel
 
@@ -799,7 +986,7 @@ private struct LockSettings: View {
                         Text("1 giờ").tag(60)
                     }
                     Toggle("Khoá khi khoá màn hình hoặc máy ngủ", isOn: $model.settings.lockWithScreen)
-                    Button("Khoá ngay (⌃⌘L)") { model.lock() }
+                    Button(model.withShortcut("Khoá ngay", .lock)) { model.lock() }
                 }
             } footer: {
                 Text("Mở khoá bằng \(biometry.map { "\($0) hoặc " } ?? "")mật khẩu đăng nhập máy Mac. Khi khoá, nội dung bị ẩn và thông báo chỉ ghi “Tin nhắn mới”; tài khoản vẫn nhận tin bình thường.")

@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import LocalAuthentication
+import Network
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
@@ -17,8 +18,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var accounts: [Account] = []
     @Published var settings = AppSettings() {
         didSet {
+            if !settings.doNotDisturb, settings.doNotDisturbUntil != nil { settings.doNotDisturbUntil = nil }
             guard settings != oldValue else { return }
             saveProfile()
+            if settings.focusSchedules != oldValue.focusSchedules { refreshFocus() }
+            if settings.doNotDisturb != oldValue.doNotDisturb || settings.doNotDisturbUntil != oldValue.doNotDisturbUntil {
+                log.write("doNotDisturb", ["on": settings.doNotDisturb, "timed": settings.doNotDisturbUntil != nil])
+            }
             applyDockBadge()
             if settings.inboxKeepDays != oldValue.inboxKeepDays { inbox.prune(keepDays: settings.inboxKeepDays); refreshInbox() }
             if settings.quietHoursEnabled != oldValue.quietHoursEnabled || settings.quietStart != oldValue.quietStart
@@ -69,6 +75,10 @@ final class AppModel: ObservableObject {
     @Published var showingDownloads = false
     /// Inside the scheduled quiet hours right now.
     @Published private(set) var quietNow = false
+    /// Accounts hidden right now by a focus schedule.
+    @Published private(set) var focusHidden: Set<UUID> = []
+    /// Awake accounts whose proxy did not answer the last check.
+    @Published private(set) var proxyDown: Set<UUID> = []
     @Published private(set) var locked = false
     @Published private(set) var appActive = true
     @Published var settingsSection = SettingsSection.general
@@ -101,6 +111,13 @@ final class AppModel: ObservableObject {
     private var lastCacheTrim = Date.distantPast
     /// Custom pages whose own icon was already looked for in this run.
     private var pageIconTried = Set<UUID>()
+    /// Notifications not shown because a focus schedule hid their account.
+    private var heldDuringFocus: [UUID: Int] = [:]
+    private let pathMonitor = NWPathMonitor()
+    private(set) var networkOnline = true
+    private var offlineSince: Date?
+    private var lastProxyCheck = Date.distantPast
+    private var checkingProxies = false
 
     private struct SleepCheckRun {
         let id: UUID
@@ -129,6 +146,8 @@ final class AppModel: ObservableObject {
         Task { for id in leftovers { await removeDataStore(id) } }
 
         if selectedID == nil || account(selectedID!) == nil { selectedID = accounts.first?.id }
+        refreshFocus()
+        if let id = selectedID, focusHidden.contains(id), let first = visibleAccounts.first { selectedID = first.id }
         if let selectedID { wake(selectedID) }
         var delay = 0.0
         for id in accountsToWakeOnLaunch() {
@@ -153,8 +172,15 @@ final class AppModel: ObservableObject {
                 self?.trimCacheIfDue()
                 self?.refreshQuietHours()
                 self?.autoLockIfIdle()
+                self?.watchConnections()
+                self?.checkProxiesIfDue()
             }
         }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.networkChanged(online: online) } }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
         let center = NotificationCenter.default
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -199,7 +225,9 @@ final class AppModel: ObservableObject {
 
     var selectedAccount: Account? { selectedID.flatMap(account) }
     var selectedSession: WebSession? { selectedID.flatMap { sessions[$0] } }
-    var totalUnread: Int { accounts.filter(\.showBadge).reduce(0) { $0 + (unread[$1.id] ?? 0) } }
+    var totalUnread: Int {
+        accounts.filter { $0.showBadge && !focusHidden.contains($0.id) }.reduce(0) { $0 + (unread[$1.id] ?? 0) }
+    }
 
     func account(_ id: UUID) -> Account? { accounts.first { $0.id == id } }
 
@@ -326,7 +354,7 @@ final class AppModel: ObservableObject {
 
     func select(_ id: UUID) {
         guard let account = account(id) else { return }
-        if !visibleAccounts.contains(where: { $0.id == id }) {
+        if !focusHidden.contains(id), !visibleAccounts.contains(where: { $0.id == id }) {
             currentWorkspaceID = workspaces.contains { $0.id == account.workspaceID } ? account.workspaceID : nil
         }
         if let previous = selectedID, previous != id { sessions[previous]?.lastActive = Date() }
@@ -373,14 +401,16 @@ final class AppModel: ObservableObject {
 
     // MARK: Workspaces
 
-    var visibleAccounts: [Account] { Profile.accounts(accounts, in: currentWorkspaceID, of: workspaces) }
+    var visibleAccounts: [Account] {
+        Profile.accounts(accounts, in: currentWorkspaceID, of: workspaces).filter { !focusHidden.contains($0.id) }
+    }
     var currentWorkspace: Workspace? { workspaces.first { $0.id == currentWorkspaceID } }
 
     func workspace(_ id: UUID?) -> Workspace? { workspaces.first { $0.id == id } }
 
     func unread(inWorkspace id: UUID?) -> Int {
         Profile.accounts(accounts, in: id, of: workspaces)
-            .filter(\.showBadge)
+            .filter { $0.showBadge && !focusHidden.contains($0.id) }
             .reduce(0) { $0 + (unread[$1.id] ?? 0) }
     }
 
@@ -533,6 +563,7 @@ final class AppModel: ObservableObject {
         sleptAt[id] = Date()
         if checking?.id == id, !keepUnread { checking = nil }
         if !keepUnread { unread[id] = nil }
+        proxyDown.remove(id)
         log.write("account.sleep", ["account": id.uuidString])
         applyDockBadge()
         arrangeStack()
@@ -558,7 +589,7 @@ final class AppModel: ObservableObject {
         guard settings.awakeLimit > 0 else { return }
         let candidates = sessions.compactMap { id, session -> AwakeLimit.Candidate? in
             guard id != checking?.id, let account = account(id) else { return nil }
-            let canSleep = id != selectedID && account.sleepPolicy == .smart && !session.isBusy && !session.hasPopups
+            let canSleep = id != selectedID && account.sleepPolicy != .alwaysAwake && !session.isBusy && !session.hasPopups
             return AwakeLimit.Candidate(id: id, lastActive: session.lastActive, canSleep: canSleep)
         }
         for id in AwakeLimit.toSleep(candidates, limit: settings.awakeLimit) {
@@ -802,10 +833,14 @@ final class AppModel: ObservableObject {
         update(id) { $0.zoom = (next * 100).rounded() / 100 }
     }
 
+    /// Deep-sleep accounts go back to sleep this long after you switch away from them.
+    static let deepSleepAfter: TimeInterval = 60
+
     private func sleepIdleAccounts() {
-        let limit = Double(max(settings.sleepAfterMinutes, 1)) * 60
-        for account in accounts where account.sleepPolicy == .smart && account.id != selectedID {
-            if let session = sessions[account.id], !session.isBusy,
+        let smartLimit = Double(max(settings.sleepAfterMinutes, 1)) * 60
+        for account in accounts where account.sleepPolicy != .alwaysAwake && account.id != selectedID && account.id != checking?.id {
+            let limit = account.sleepPolicy == .deep ? Self.deepSleepAfter : smartLimit
+            if let session = sessions[account.id], !session.isBusy, !session.hasPopups,
                Date().timeIntervalSince(session.lastActive) > limit {
                 sleep(account.id)
             }
@@ -909,11 +944,13 @@ final class AppModel: ObservableObject {
             body: settings.inboxSaveText ? body : "", notificationID: notificationID, isRead: viewing, picture: picture
         )
         refreshInbox()
-        let muted = !settings.notificationsEnabled || isQuiet || !account.notificationsEnabled
+        let held = focusHidden.contains(account.id)
+        let muted = !settings.notificationsEnabled || isQuiet || !account.notificationsEnabled || held
         log.write("notification", [
-            "account": account.id.uuidString, "viewing": viewing, "muted": muted,
+            "account": account.id.uuidString, "viewing": viewing, "muted": muted, "held": held,
             "titleLength": title.count, "bodyLength": body.count, "picture": picture != nil,
         ])
+        if held, !viewing { heldDuringFocus[account.id, default: 0] += 1 }
         guard !viewing, !muted else { return }
         if settings.bounceDock, !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         let reveal = settings.notificationPreview && !locked && !account.hidePreview
@@ -970,6 +1007,169 @@ final class AppModel: ObservableObject {
         if now != quietNow {
             quietNow = now
             log.write("quietHours", ["active": now])
+        }
+        if settings.doNotDisturb, let until = settings.doNotDisturbUntil, until <= Date() {
+            settings.doNotDisturb = false
+        }
+        refreshFocus()
+    }
+
+    /// nil turns Do Not Disturb off.
+    func setDoNotDisturb(_ preset: DoNotDisturbPreset?) {
+        guard let preset else {
+            settings.doNotDisturb = false
+            return
+        }
+        var changed = settings
+        changed.doNotDisturb = true
+        changed.doNotDisturbUntil = preset.endDate(from: Date())
+        settings = changed
+    }
+
+    /// What the shortcut for `action` shows as, "" when it has none.
+    func shortcutLabel(_ action: ShortcutAction) -> String { settings.shortcut(action)?.display ?? "" }
+
+    /// "Tải lại trang (⌘R)", or just the text when the shortcut was removed.
+    func withShortcut(_ text: String, _ action: ShortcutAction) -> String {
+        let label = shortcutLabel(action)
+        return label.isEmpty ? text : "\(text) (\(label))"
+    }
+
+    /// "Đến 15:30", "Cho tới khi tắt", or nil when Do Not Disturb is off.
+    var doNotDisturbStatus: String? {
+        guard settings.doNotDisturb else { return nil }
+        guard let until = settings.doNotDisturbUntil else { return "Cho tới khi tắt" }
+        return DoNotDisturbPreset.describe(until: until)
+    }
+
+    /// Schedules on right now that hide at least one existing account.
+    var activeFocusSchedules: [FocusSchedule] {
+        let ids = Set(accounts.map(\.id))
+        return settings.focusSchedules.filter { $0.isActive(at: Date()) && !$0.hiddenAccounts.isDisjoint(with: ids) }
+    }
+
+    func refreshFocus() {
+        let hidden = FocusSchedule.hidden(by: settings.focusSchedules, at: Date()).intersection(accounts.map(\.id))
+        guard hidden != focusHidden else { return }
+        let released = focusHidden.subtracting(hidden)
+        focusHidden = hidden
+        log.write("focus", ["hidden": hidden.count])
+        for id in released { summarizeHeld(id) }
+        applyDockBadge()
+        if let id = selectedID, hidden.contains(id), panel == .web, let first = visibleAccounts.first {
+            select(first.id)
+        }
+    }
+
+    /// One notification per account for what arrived while a focus schedule hid it.
+    private func summarizeHeld(_ id: UUID) {
+        guard let count = heldDuringFocus.removeValue(forKey: id), count > 0, let account = account(id),
+              settings.notificationsEnabled, !isQuiet, account.notificationsEnabled
+        else { return }
+        log.write("focus.summary", ["account": id.uuidString, "count": count])
+        notifier.post(
+            account: account, notificationID: "focus-\(UUID().uuidString)", entryID: 0,
+            title: account.name, body: "\(count) thông báo trong giờ tập trung", sound: false
+        )
+    }
+
+    // MARK: Connection watch
+
+    private func networkChanged(online: Bool) {
+        guard online != networkOnline else { return }
+        networkOnline = online
+        if !online {
+            offlineSince = Date()
+            log.write("network.offline")
+            return
+        }
+        let outage = offlineSince.map { Date().timeIntervalSince($0) } ?? 0
+        offlineSince = nil
+        log.write("network.online", ["seconds": Int(outage)])
+        guard settings.autoReconnect else { return }
+        // Give DNS and the proxy a moment before the pages try again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.reconnectAfterOutage(outage)
+        }
+    }
+
+    /// Failed pages always reload; after a long outage background pages reload too, since their
+    /// live connections are usually gone. The page being looked at is left alone unless it failed.
+    private func reconnectAfterOutage(_ outage: TimeInterval) {
+        guard networkOnline else { return }
+        var delay = 0.0
+        var count = 0
+        for account in accounts {
+            guard let session = sessions[account.id], !session.isBusy else { continue }
+            let failed = session.loadFailedAt != nil
+            guard failed || (outage >= ConnectionWatch.longOutage && !isViewing(account.id)) else { continue }
+            count += 1
+            let id = account.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.autoReload(id, reason: failed ? "network.failed" : "network.outage")
+            }
+            delay += 1.5
+        }
+        if count > 0 { log.write("network.reconnect", ["accounts": count, "seconds": Int(outage)]) }
+    }
+
+    private func autoReload(_ id: UUID, reason: String) {
+        guard let session = sessions[id], let account = account(id) else { return }
+        log.write("page.autoReload", ["account": id.uuidString, "reason": reason])
+        session.autoReload(fallback: account.startURL)
+    }
+
+    /// Every 30 s: retries pages whose load failed and reloads pages whose live connection died.
+    private func watchConnections() {
+        guard settings.autoReconnect, networkOnline else { return }
+        let now = Date()
+        for (id, session) in sessions where !session.isBusy && !proxyDown.contains(id) {
+            if let failedAt = session.loadFailedAt {
+                if now.timeIntervalSince(failedAt) >= ConnectionWatch.failedRetry,
+                   ConnectionWatch.mayReload(lastReload: session.lastAutoReload, now: now, cooldown: ConnectionWatch.failedRetry) {
+                    autoReload(id, reason: "retry")
+                }
+                continue
+            }
+            guard ConnectionWatch.realtimeLost(
+                hadSocket: session.hadSocket, openSockets: session.openSockets,
+                closedSince: session.socketsClosedSince, now: now
+            ), ConnectionWatch.mayReload(lastReload: session.lastAutoReload, now: now), !isViewing(id) else { continue }
+            autoReload(id, reason: "realtime")
+        }
+    }
+
+    /// Once a minute, asks each awake account's proxy whether it still answers.
+    private func checkProxiesIfDue() {
+        guard !checkingProxies, Date().timeIntervalSince(lastProxyCheck) >= 60 else { return }
+        let targets = accounts.compactMap { account -> (UUID, ProxySettings)? in
+            guard sessions[account.id] != nil, let proxy = account.proxy, proxy.isValid else { return nil }
+            return (account.id, proxy)
+        }
+        let stale = proxyDown.subtracting(targets.map(\.0))
+        if !stale.isEmpty { proxyDown.subtract(stale) }
+        guard !targets.isEmpty, networkOnline else { return }
+        checkingProxies = true
+        lastProxyCheck = Date()
+        Task {
+            var results: [UUID: Bool] = [:]
+            for (id, proxy) in targets {
+                results[id] = await ProxyProbe.reachable(host: proxy.host, port: proxy.port)
+            }
+            checkingProxies = false
+            applyProxyResults(results)
+        }
+    }
+
+    private func applyProxyResults(_ results: [UUID: Bool]) {
+        for (id, reachable) in results {
+            if reachable {
+                guard proxyDown.remove(id) != nil else { continue }
+                log.write("proxy.up", ["account": id.uuidString])
+                if settings.autoReconnect { autoReload(id, reason: "proxy") }
+            } else if sessions[id] != nil, proxyDown.insert(id).inserted {
+                log.write("proxy.down", ["account": id.uuidString])
+            }
         }
     }
 
@@ -1049,6 +1249,7 @@ final class AppModel: ObservableObject {
         let start = selectedID.flatMap { id in accounts.firstIndex { $0.id == id } } ?? -1
         for step in 1...accounts.count {
             let account = accounts[(start + step + accounts.count) % accounts.count]
+            if focusHidden.contains(account.id) { continue }
             if (unread[account.id] ?? 0) > 0, account.id != selectedID || panel != .web {
                 showMainWindow()
                 select(account.id)

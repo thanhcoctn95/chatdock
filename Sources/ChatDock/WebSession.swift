@@ -30,6 +30,16 @@ final class WebSession: NSObject {
     private var lastAutoClick = Date.distantPast
     private var autoClickJS: String?
 
+    /// When the last main-frame load failed (offline, proxy down…); nil once a load succeeds.
+    private(set) var loadFailedAt: Date?
+    private(set) var lastAutoReload = Date.distantPast
+    /// WebSockets the page has open right now, as reported by the page shim.
+    private(set) var openSockets = 0
+    /// The current document has had a live WebSocket at some point.
+    private(set) var hadSocket = false
+    /// Since when the page has had no open WebSocket after having had one.
+    private(set) var socketsClosedSince: Date?
+
     init(account: Account, model: AppModel, trackerRules: WKContentRuleList? = nil) {
         accountID = account.id
         autoClickJS = Scripts.autoClickJS(account.service.autoClick)
@@ -208,6 +218,20 @@ final class WebSession: NSObject {
         webView.load(URLRequest(url: URL(string: "about:blank")!))
     }
     func reload() { webView.reload() }
+
+    /// Reload started by ChatDock rather than the user: reloads the page, or loads `fallback`
+    /// when nothing usable was ever shown (the very first load failed).
+    func autoReload(fallback: URL) {
+        lastAutoReload = Date()
+        resetRealtime()
+        if let url = webView.url, Self.isWebScheme(url) { webView.reload() } else { load(fallback) }
+    }
+
+    private func resetRealtime() {
+        openSockets = 0
+        hadSocket = false
+        socketsClosedSince = nil
+    }
     func setZoom(_ zoom: Double) { webView.pageZoom = zoom }
 
     func clearWebsiteData() async {
@@ -244,7 +268,17 @@ final class WebSession: NSObject {
         switch type {
         case "hello":
             activeState = nil
+            resetRealtime()
             model?.refreshActivity(of: self)
+        case "realtime":
+            let open = max(0, (body["open"] as? NSNumber)?.intValue ?? 0)
+            openSockets = open
+            if open > 0 {
+                hadSocket = true
+                socketsClosedSince = nil
+            } else if hadSocket, socketsClosedSince == nil {
+                socketsClosedSince = Date()
+            }
         case "notify":
             // Which option names the page filled in (never their values): tells apart a page that
             // sends no text from one that hides it somewhere the shim does not read.
@@ -450,6 +484,7 @@ extension WebSession: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         model?.setLoading(accountID: accountID, false)
+        loadFailedAt = nil
         activeState = nil
         model?.refreshActivity(of: self)
         model?.pageFinishedLoading(accountID)
@@ -474,6 +509,7 @@ extension WebSession: WKNavigationDelegate {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
+        loadFailedAt = Date()
         model?.log.write("navigation.failed", [
             "account": accountID.uuidString, "domain": nsError.domain, "code": nsError.code,
         ])

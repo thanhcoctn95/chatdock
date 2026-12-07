@@ -75,6 +75,27 @@ enum Scripts {
         }
       } catch (_) {}
 
+      // Counts the page's open WebSockets so the app can tell when its live connection has
+      // died and never come back (it then reloads the page). A subclass keeps instanceof,
+      // the static constants and every method of the native class.
+      try {
+        const NativeSocket = window.WebSocket;
+        if (typeof NativeSocket === 'function') {
+          let open = 0;
+          const report = () => post({ type: 'realtime', open });
+          class ChatDockSocket extends NativeSocket {
+            constructor(...args) {
+              super(...args);
+              let counted = false;
+              this.addEventListener('open', () => { if (!counted) { counted = true; open += 1; report(); } });
+              this.addEventListener('close', () => { if (counted) { counted = false; open = Math.max(0, open - 1); report(); } });
+            }
+          }
+          Object.defineProperty(ChatDockSocket, 'name', { value: 'WebSocket' });
+          Object.defineProperty(window, 'WebSocket', { value: ChatDockSocket, configurable: true, writable: true, enumerable: false });
+        }
+      } catch (_) {}
+
       class ChatDockNotification extends EventTarget {
         constructor(title, options) {
           super();

@@ -274,6 +274,11 @@ enum VersionHistory {
             "Thoát app đóng hẳn các phiên đăng nhập để lần mở sau Zalo không báo đang mở ở tab khác.",
             "Zalo không còn kẹt ở hộp thoại \"đang mở Zalo trên một Tab khác\" hay màn \"Đang đăng nhập...\" khi cửa sổ ChatDock bị cửa sổ khác che, kể cả sau khi app bị tắt đột ngột.",
             "Messenger đếm lại đúng số hội thoại chưa đọc (trên Dock, thanh bên, thanh menu) sau khi Facebook đổi giao diện danh sách tin.",
+            "Tự tải lại khi mất kết nối: trang lỗi được thử lại khi mạng có lại, trang mất kết nối trực tiếp (WebSocket) quá 2 phút được tải lại; proxy được kiểm tra mỗi phút, báo màu cam khi không kết nối được và tải lại trang khi proxy hoạt động trở lại.",
+            "Không làm phiền nhanh: trong 1 giờ, đến 8:00 sáng hoặc cho tới khi tắt, từ thanh menu, menu chuột phải thanh bên, menu Cửa sổ và Cài đặt.",
+            "Đổi hoặc xoá phím tắt của các lệnh trong Cài đặt › Phím tắt, có cảnh báo khi trùng phím.",
+            "Chế độ Ngủ sâu cho tài khoản: chỉ tải khi mở, ngủ lại sau 1 phút chuyển đi.",
+            "Lịch tập trung: ẩn các tài khoản đã chọn theo khung giờ và ngày trong tuần (khỏi thanh bên, Dock, thanh menu); thông báo trong giờ tập trung được gộp lại báo một lần khi hết giờ.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
             "Cài đặt chia mục, trang Lưu trữ, biểu tượng thanh menu, giờ yên lặng và khoá app.",

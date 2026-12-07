@@ -258,6 +258,8 @@ enum ServiceCatalog {
 enum SleepPolicy: String, Codable, CaseIterable, Identifiable {
     case alwaysAwake
     case smart
+    /// Loads only while open and sleeps again shortly after you switch away.
+    case deep
 
     var id: String { rawValue }
 
@@ -265,6 +267,7 @@ enum SleepPolicy: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .alwaysAwake: "Luôn chạy (nhận thông báo liên tục)"
         case .smart: "Ngủ khi không dùng (tiết kiệm RAM)"
+        case .deep: "Ngủ sâu (chỉ tải khi mở, không nhận thông báo)"
         }
     }
 }
@@ -626,8 +629,23 @@ struct AppSettings: Codable, Equatable {
     var downloadFolder: String?
     /// Bounces the Dock icon once when a message arrives while another app is in front.
     var bounceDock = true
+    /// When Do Not Disturb turns itself off; nil = stays on until turned off.
+    var doNotDisturbUntil: Date?
+    var focusSchedules: [FocusSchedule] = []
+    /// Changed menu shortcuts, keyed by `ShortcutAction` raw value.
+    var customShortcuts: [String: HotKeyCombo] = [:]
+    /// Menu shortcuts the user removed.
+    var disabledShortcuts: Set<String> = []
+    /// Reloads pages after the network comes back, when their live connection dies, or when
+    /// their proxy recovers.
+    var autoReconnect = true
 
     init() {}
+
+    func shortcut(_ action: ShortcutAction) -> HotKeyCombo? {
+        if disabledShortcuts.contains(action.rawValue) { return nil }
+        return customShortcuts[action.rawValue] ?? action.defaultCombo
+    }
 
     static var systemDownloads: URL { FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0] }
 
@@ -692,10 +710,16 @@ struct AppSettings: Codable, Equatable {
         appAppearance = try c.decodeIfPresent(PageAppearance.self, forKey: .appAppearance) ?? .system
         downloadFolder = try c.decodeIfPresent(String.self, forKey: .downloadFolder)
         bounceDock = try c.decodeIfPresent(Bool.self, forKey: .bounceDock) ?? true
+        doNotDisturbUntil = try c.decodeIfPresent(Date.self, forKey: .doNotDisturbUntil)
+        focusSchedules = try c.decodeIfPresent([FocusSchedule].self, forKey: .focusSchedules) ?? []
+        customShortcuts = try c.decodeIfPresent([String: HotKeyCombo].self, forKey: .customShortcuts) ?? [:]
+        disabledShortcuts = try c.decodeIfPresent(Set<String>.self, forKey: .disabledShortcuts) ?? []
+        autoReconnect = try c.decodeIfPresent(Bool.self, forKey: .autoReconnect) ?? true
     }
 
     /// Settings taken from a backup, except those that belong to this Mac: app lock, shortcuts,
-    /// downloads, privacy, how the inbox keeps notifications, the browser and the cache limit.
+    /// downloads, privacy, how the inbox keeps notifications, the browser, the cache limit, the
+    /// current Do Not Disturb and focus schedules (they name this Mac's accounts).
     func importing(_ other: AppSettings) -> AppSettings {
         var result = other
         result.lockEnabled = lockEnabled
@@ -712,6 +736,11 @@ struct AppSettings: Codable, Equatable {
         result.browserBundleID = browserBundleID
         result.cacheLimitMB = cacheLimitMB
         result.downloadFolder = downloadFolder
+        result.customShortcuts = customShortcuts
+        result.disabledShortcuts = disabledShortcuts
+        result.doNotDisturb = doNotDisturb
+        result.doNotDisturbUntil = doNotDisturbUntil
+        result.focusSchedules = focusSchedules
         return result
     }
 

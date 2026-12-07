@@ -40,7 +40,7 @@ struct SidebarView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Thêm tài khoản (⌘N)")
+                    .help(model.withShortcut("Thêm tài khoản", .addAccount))
                     .padding(.top, expanded ? 4 : 2)
                 }
                 .padding(.vertical, 12)
@@ -52,23 +52,43 @@ struct SidebarView: View {
 
             let tools = Group {
                 SidebarToolButton(
-                    symbol: "tray.full", help: "Hộp thư thông báo (⇧⌘I)",
+                    symbol: "tray.full", help: model.withShortcut("Hộp thư thông báo", .inbox),
                     active: model.panel == .inbox, badge: model.inboxUnread
                 ) {
                     model.panel = model.panel == .inbox ? .web : .inbox
                 }
                 SidebarToolButton(
                     symbol: model.settings.doNotDisturb ? "moon.fill" : model.quietNow ? "moon.zzz.fill" : "moon",
-                    help: model.settings.doNotDisturb ? "Đang tắt thông báo — bấm để bật lại"
-                        : model.quietNow ? "Đang trong giờ yên lặng (Cài đặt › Tập trung)" : "Không làm phiền",
+                    help: model.doNotDisturbStatus.map { "Không làm phiền: \($0.prefix(1).lowercased() + $0.dropFirst()) — bấm để bật lại thông báo" }
+                        ?? (model.quietNow ? "Đang trong giờ yên lặng (Cài đặt › Tập trung)"
+                            : model.withShortcut("Không làm phiền", .doNotDisturb) + " · nhấn chuột phải để chọn thời gian"),
                     active: model.isQuiet, badge: 0
                 ) {
-                    model.settings.doNotDisturb.toggle()
+                    model.setDoNotDisturb(model.settings.doNotDisturb ? nil : .untilOff)
+                }
+                .contextMenu {
+                    ForEach(DoNotDisturbPreset.allCases) { preset in
+                        Button(preset.label) { model.setDoNotDisturb(preset) }
+                    }
+                    if model.settings.doNotDisturb {
+                        Divider()
+                        Button("Tắt Không làm phiền") { model.setDoNotDisturb(nil) }
+                    }
+                }
+                if !model.focusHidden.isEmpty {
+                    let names = model.activeFocusSchedules.map(\.name).joined(separator: ", ")
+                    SidebarToolButton(
+                        symbol: "eye.slash",
+                        help: "Lịch tập trung “\(names)” đang ẩn \(model.focusHidden.count) tài khoản. Bấm để xem lịch.",
+                        active: true, badge: 0
+                    ) {
+                        model.showSettings(.focus)
+                    }
                 }
                 if model.settings.lockEnabled {
-                    SidebarToolButton(symbol: "lock", help: "Khoá ngay (⌃⌘L)", active: false, badge: 0) { model.lock() }
+                    SidebarToolButton(symbol: "lock", help: model.withShortcut("Khoá ngay", .lock), active: false, badge: 0) { model.lock() }
                 }
-                SidebarToolButton(symbol: "gearshape", help: "Cài đặt (⌘,)", active: false, badge: 0) {
+                SidebarToolButton(symbol: "gearshape", help: model.withShortcut("Cài đặt", .settings), active: false, badge: 0) {
                     model.showSettings()
                 }
             }
@@ -192,7 +212,9 @@ private struct SidebarAccountButton: View {
             .opacity(asleep ? 0.45 : 1)
             .saturation(asleep ? 0.3 : 1)
             .overlay(alignment: .bottomTrailing) {
-                if asleep {
+                if model.proxyDown.contains(account.id) {
+                    statusIcon("exclamationmark", color: .orange)
+                } else if asleep {
                     statusIcon("moon.zzz.fill")
                 } else if !account.notificationsEnabled {
                     statusIcon("bell.slash.fill")
@@ -246,7 +268,8 @@ private struct SidebarAccountButton: View {
 
     /// Second line of a wide sidebar row.
     private func status(asleep: Bool, badge: Int) -> String {
-        if asleep { return "Đang ngủ" }
+        if model.proxyDown.contains(account.id) { return "Proxy không kết nối được" }
+        if asleep { return account.sleepPolicy == .deep ? "Ngủ sâu" : "Đang ngủ" }
         if badge > 0 { return "\(badge) tin chưa đọc" }
         let note = account.note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !note.isEmpty { return note }
@@ -257,17 +280,18 @@ private struct SidebarAccountButton: View {
     private var helpText: String {
         var parts = ["\(account.name) — \(account.service.name)"]
         if index < 9 { parts.append("⌘\(index + 1)") }
-        if !model.awake.contains(account.id) { parts.append("Đang ngủ") }
+        if !model.awake.contains(account.id) { parts.append(account.sleepPolicy == .deep ? "Ngủ sâu, mở để tải" : "Đang ngủ") }
+        if model.proxyDown.contains(account.id) { parts.append("Proxy không kết nối được") }
         let note = account.note.trimmingCharacters(in: .whitespacesAndNewlines)
         return parts.joined(separator: " · ") + (note.isEmpty ? "" : "\n" + note)
     }
 
-    private func statusIcon(_ name: String) -> some View {
+    private func statusIcon(_ name: String, color: Color = .gray) -> some View {
         Image(systemName: name)
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(.white)
             .frame(width: 17, height: 17)
-            .background(Circle().fill(Color.gray))
+            .background(Circle().fill(color))
             .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
             .offset(x: 5, y: 5)
     }
