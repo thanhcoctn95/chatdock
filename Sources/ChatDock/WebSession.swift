@@ -28,7 +28,7 @@ final class WebSession: NSObject {
     /// Downloads started by a sub-frame (ads, embeds) rather than the service itself; always confirmed.
     private var untrustedDownloads = Set<ObjectIdentifier>()
 
-    init(account: Account, model: AppModel) {
+    init(account: Account, model: AppModel, trackerRules: WKContentRuleList? = nil) {
         accountID = account.id
         allowedDomains = account.allowedDomains
         mediaAccess = account.mediaAccess
@@ -47,9 +47,11 @@ final class WebSession: NSObject {
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = config.userContentController
         Self.installScripts(in: controller, for: account)
+        if let trackerRules { controller.add(trackerRules) }
 
         webView = WKWebView(frame: .zero, configuration: config)
         appliedOptions = PageOptions(account)
+        appliedTrackerRules = trackerRules
         super.init()
 
         let proxy = ScriptMessageProxy(self)
@@ -81,6 +83,19 @@ final class WebSession: NSObject {
     }
 
     private var appliedOptions: PageOptions
+    private var appliedTrackerRules: WKContentRuleList?
+
+    /// Takes effect for the page's next requests; already loaded resources stay.
+    func setTrackerRules(_ list: WKContentRuleList?) {
+        guard list !== appliedTrackerRules else { return }
+        let controller = webView.configuration.userContentController
+        if let old = appliedTrackerRules { controller.remove(old) }
+        if let list { controller.add(list) }
+        appliedTrackerRules = list
+    }
+
+    /// A sign-in or other popup window is open.
+    var hasPopups: Bool { !popups.isEmpty }
 
     private static func installScripts(in controller: WKUserContentController, for account: Account) {
         if let webRTC = Scripts.webRTC(account.webRTC) {
@@ -265,7 +280,7 @@ final class WebSession: NSObject {
     }
 
     static func openExternally(_ url: URL) {
-        NSWorkspace.shared.open(unwrapRedirect(url) ?? url)
+        AppModel.shared.openExternally(unwrapRedirect(url) ?? url)
     }
 
     nonisolated static func uniqueDownloadURL(for filename: String, in folder: URL? = nil) -> URL {

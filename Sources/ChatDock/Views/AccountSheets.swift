@@ -374,6 +374,13 @@ struct AccountEditView: View {
                     Picker("WebRTC (gọi thoại, video)", selection: $account.webRTC) {
                         ForEach(WebRTCPolicy.allCases) { Text($0.label).tag($0) }
                     }
+                    if TrackerRules.excludedServices.contains(account.serviceID) {
+                        LabeledContent("Chặn tracker") { Text("Không áp dụng cho dịch vụ này").foregroundStyle(.secondary) }
+                    } else {
+                        Toggle(model.settings.blockTrackers ? "Chặn tracker" : "Chặn tracker (đang tắt trong Cài đặt › Quyền riêng tư)",
+                               isOn: $account.blockTrackers)
+                            .disabled(!model.settings.blockTrackers)
+                    }
                 } header: {
                     Text("Mạng")
                 } footer: {
@@ -453,6 +460,7 @@ struct AccountEditView: View {
             stored.sound = edited.sound
             stored.hidePreview = edited.hidePreview
             stored.muteAudio = edited.muteAudio
+            stored.blockTrackers = edited.blockTrackers
             if stored.service.isCustom, let newURL { stored.customURL = newURL }
         }
         if edited.workspaceID != model.account(account.id)?.workspaceID {

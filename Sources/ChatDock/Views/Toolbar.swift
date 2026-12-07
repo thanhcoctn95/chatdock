@@ -23,7 +23,7 @@ struct MainToolbar: ToolbarContent {
             } label: {
                 Image(systemName: "sidebar.left")
             }
-            .help("Ẩn/hiện thanh bên (⌃⌘S)")
+            .help(model.settings.sidebarExpanded ? "Thu gọn thanh bên (⌃⌘S)" : "Mở rộng thanh bên (⌃⌘S)")
         }
         ToolbarItem(placement: .navigation) {
             ToolbarTitle(model: model)

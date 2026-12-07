@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openPanelFromLaunchArgument()
     }
 
-    /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette|edit-account|find`
+    /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette|edit-account|find|toggle-sidebar`
     /// (find also takes `-debugFind <text>`) for screenshots and QA.
     private func openPanelFromLaunchArgument() {
         let value = UserDefaults.standard.string(forKey: "debugOpen") ?? ""
@@ -85,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "inbox": model.panel = .inbox
         case "palette": model.showingPalette = true
         case "edit-account": model.editingAccount = model.selectedAccount
+        case "toggle-sidebar":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [model] in model.toggleSidebar() }
         case "find":
             model.findQuery = UserDefaults.standard.string(forKey: "debugFind") ?? ""
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [model] in
@@ -260,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let view = NSMenu(title: "Xem")
         view.addItem(item("Bảng lệnh…", #selector(showPalette(_:)), "k"))
-        view.addItem(item("Ẩn/hiện thanh bên", #selector(toggleChatDockSidebar(_:)), "s", [.command, .control]))
+        view.addItem(item("Thu gọn/mở rộng thanh bên", #selector(toggleChatDockSidebar(_:)), "s", [.command, .control]))
         view.addItem(.separator())
         view.addItem(item("Tải lại trang", #selector(reloadPage(_:)), "r"))
         view.addItem(item("Về trang chủ", #selector(goHome(_:)), "h", [.command, .shift]))

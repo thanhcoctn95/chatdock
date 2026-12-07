@@ -5,8 +5,9 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $model.sidebarVisibility) {
+            let width: CGFloat = model.settings.sidebarExpanded ? 224 : 84
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 84, ideal: 84, max: 84)
+                .navigationSplitViewColumnWidth(min: width, ideal: width, max: width)
         } detail: {
             ZStack(alignment: .top) {
                 WebStackView(host: model.stack)

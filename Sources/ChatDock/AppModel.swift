@@ -3,6 +3,7 @@ import Combine
 import LocalAuthentication
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 enum Panel {
@@ -27,6 +28,9 @@ final class AppModel: ObservableObject {
             if !settings.lockEnabled, locked { setLocked(false) }
             if settings.blurWhenInactive != oldValue.blurWhenInactive { updateActivity() }
             if settings.globalHotKey != oldValue.globalHotKey { registerHotKey() }
+            if settings.blockTrackers != oldValue.blockTrackers { applyTrackerRules() }
+            if settings.awakeLimit != oldValue.awakeLimit { enforceAwakeLimit() }
+            if settings.cacheLimitMB != oldValue.cacheLimitMB { Task { await trimCacheIfNeeded() } }
         }
     }
     @Published private(set) var workspaces: [Workspace] = []
@@ -81,6 +85,21 @@ final class AppModel: ObservableObject {
     private var interactionMonitor: Any?
     private var unlocking = false
     private var hotKey: GlobalHotKey?
+    private var trackerRules: WKContentRuleList?
+    private var sleptAt: [UUID: Date] = [:]
+    private let launchedAt = Date()
+    private var awakeAtLastQuit: [UUID] = []
+    private var lastCacheTrim = Date.distantPast
+
+    private struct SleepCheckRun {
+        let id: UUID
+        let previousUnread: Int
+        /// The page sent its own notification during the check, so no summary is needed.
+        var pageNotified = false
+    }
+
+    private var checking: SleepCheckRun?
+    private var lastCheckStarted = Date.distantPast
 
     private init() {
         log = DiagnosticsLog(url: paths.diagnostics)
@@ -101,10 +120,14 @@ final class AppModel: ObservableObject {
         if selectedID == nil || account(selectedID!) == nil { selectedID = accounts.first?.id }
         if let selectedID { wake(selectedID) }
         var delay = 0.0
-        for account in accounts where account.id != selectedID && account.sleepPolicy == .alwaysAwake {
+        for id in accountsToWakeOnLaunch() {
             delay += 0.7
-            let id = account.id
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.wake(id) }
+        }
+        Task {
+            trackerRules = await TrackerRules.load()
+            if trackerRules == nil { log.write("trackers.compile.failed") }
+            applyTrackerRules()
         }
 
         if settings.lockEnabled { setLocked(true) }
@@ -114,6 +137,9 @@ final class AppModel: ObservableObject {
         sleepTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.sleepIdleAccounts()
+                self?.enforceAwakeLimit()
+                self?.checkSleepingAccounts()
+                self?.trimCacheIfDue()
                 self?.refreshQuietHours()
                 self?.autoLockIfIdle()
             }
@@ -206,6 +232,7 @@ final class AppModel: ObservableObject {
             session.allowedDomains = updated.allowedDomains
             if updated.zoom != old.zoom { session.setZoom(updated.zoom) }
             session.apply(updated)
+            session.setTrackerRules(blocksTrackers(updated) ? trackerRules : nil)
             if updated.defaultURL != old.defaultURL { session.load(updated.startURL) }
         }
         if updated.workspaceID != old.workspaceID { arrangeStack() }
@@ -292,6 +319,8 @@ final class AppModel: ObservableObject {
         }
         if let previous = selectedID, previous != id { sessions[previous]?.lastActive = Date() }
         if selectedID != id { closeFind() }
+        // Opening an account mid-check keeps it awake like any other open account.
+        if checking?.id == id { checking = nil }
         selectedID = id
         panel = .web
         saveProfile()
@@ -474,23 +503,91 @@ final class AppModel: ObservableObject {
 
     func wake(_ id: UUID) {
         guard sessions[id] == nil, let account = account(id) else { return }
-        let session = WebSession(account: account, model: self)
+        let session = WebSession(account: account, model: self, trackerRules: blocksTrackers(account) ? trackerRules : nil)
         sessions[id] = session
         awake.insert(id)
         log.write("account.wake", ["account": id.uuidString, "service": account.serviceID])
         arrangeStack()
         updateActivity()
+        enforceAwakeLimit()
     }
 
-    func sleep(_ id: UUID) {
+    /// `keepUnread` leaves the last count on the sidebar, for an account just checked while asleep.
+    func sleep(_ id: UUID, keepUnread: Bool = false) {
         guard let session = sessions.removeValue(forKey: id) else { return }
         session.teardown()
         awake.remove(id)
         loading.remove(id)
-        unread[id] = nil
+        sleptAt[id] = Date()
+        if checking?.id == id, !keepUnread { checking = nil }
+        if !keepUnread { unread[id] = nil }
         log.write("account.sleep", ["account": id.uuidString])
         applyDockBadge()
         arrangeStack()
+    }
+
+    // MARK: Awake limit & checks while asleep
+
+    /// Always-awake accounts, then the ones awake at the last quit (most recent first) that still
+    /// fit under the awake limit.
+    private func accountsToWakeOnLaunch() -> [UUID] {
+        let always = accounts.filter { $0.id != selectedID && $0.sleepPolicy == .alwaysAwake }.map(\.id)
+        guard settings.reopenAwakeAccounts else { return always }
+        var restore = awakeAtLastQuit.filter { id in
+            id != selectedID && account(id)?.sleepPolicy == .smart
+        }
+        if settings.awakeLimit > 0 {
+            restore = Array(restore.prefix(max(0, settings.awakeLimit - 1 - always.count)))
+        }
+        return always + restore
+    }
+
+    private func enforceAwakeLimit() {
+        guard settings.awakeLimit > 0 else { return }
+        let candidates = sessions.compactMap { id, session -> AwakeLimit.Candidate? in
+            guard id != checking?.id, let account = account(id) else { return nil }
+            let canSleep = id != selectedID && account.sleepPolicy == .smart && !session.isBusy && !session.hasPopups
+            return AwakeLimit.Candidate(id: id, lastActive: session.lastActive, canSleep: canSleep)
+        }
+        for id in AwakeLimit.toSleep(candidates, limit: settings.awakeLimit) {
+            log.write("account.sleep.limit", ["account": id.uuidString, "limit": settings.awakeLimit])
+            sleep(id)
+        }
+    }
+
+    /// Loads one sleeping account in the background for a short while to read its unread count.
+    private func checkSleepingAccounts() {
+        guard settings.checkWhileAsleep, checking == nil,
+              Date().timeIntervalSince(lastCheckStarted) >= SleepCheck.spacing else { return }
+        let asleep = accounts
+            .filter { sessions[$0.id] == nil && SleepCheck.eligible($0) }
+            .map { (id: $0.id, since: sleptAt[$0.id] ?? launchedAt) }
+        let interval = Double(max(settings.checkIntervalMinutes, 5)) * 60
+        guard let id = SleepCheck.next(asleep: asleep, interval: interval, now: Date()) else { return }
+        lastCheckStarted = Date()
+        checking = SleepCheckRun(id: id, previousUnread: unread[id] ?? 0)
+        log.write("account.check", ["account": id.uuidString])
+        wake(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + SleepCheck.duration) { [weak self] in
+            self?.finishCheck(id)
+        }
+    }
+
+    private func finishCheck(_ id: UUID) {
+        guard let run = checking, run.id == id else { return }
+        checking = nil
+        guard let session = sessions[id], let account = account(id) else { return }
+        let count = unread[id] ?? 0
+        log.write("account.check.done", ["account": id.uuidString, "count": count])
+        if count > run.previousUnread, !run.pageNotified {
+            let added = count - run.previousUnread
+            deliverNotification(
+                account, notificationID: "", title: account.name, body: "\(added) tin nhắn mới",
+                picture: nil, viewing: false, silent: false
+            )
+        }
+        guard !session.isBusy, !session.hasPopups else { return }
+        sleep(id, keepUnread: true)
     }
 
     /// Sleep chosen by the user; asks first when that would end a call or a download.
@@ -555,7 +652,8 @@ final class AppModel: ObservableObject {
     func session(for id: UUID) -> WebSession? { sessions[id] }
 
     func toggleSidebar() {
-        withAnimation { sidebarVisibility = sidebarVisibility == .detailOnly ? .all : .detailOnly }
+        sidebarVisibility = .all
+        withAnimation(.easeInOut(duration: 0.18)) { settings.sidebarExpanded.toggle() }
     }
 
     func reloadSelected() { selectedID.map(reload) }
@@ -648,6 +746,7 @@ final class AppModel: ObservableObject {
         guard let account = account(accountID) else { return }
         let now = Date()
         recentNotifications = recentNotifications.filter { now.timeIntervalSince($0.value) < 10 }
+        if checking?.id == accountID { checking?.pageNotified = true }
         let key = "\(accountID.uuidString)|\(tag)|\(title)|\(body)"
         if let seen = recentNotifications[key], now.timeIntervalSince(seen) < 4 { return }
         recentNotifications[key] = now
@@ -834,6 +933,165 @@ final class AppModel: ObservableObject {
         refreshInbox()
     }
 
+    private func trimCacheIfDue() {
+        // First run a minute after launch, then every six hours.
+        guard settings.cacheLimitMB > 0, Date().timeIntervalSince(launchedAt) > 60,
+              Date().timeIntervalSince(lastCacheTrim) > 6 * 3600 else { return }
+        Task { await trimCacheIfNeeded() }
+    }
+
+    /// Above the limit, clears caches of the accounts asleep longest first, then of background
+    /// accounts unused longest. The open account is never cleared.
+    func trimCacheIfNeeded() async {
+        let limit = Int64(settings.cacheLimitMB) * 1_000_000
+        guard limit > 0 else { return }
+        lastCacheTrim = Date()
+        let usage = await StorageMeter.measure(accounts.map(\.id))
+        let asleep = accounts.filter { sessions[$0.id] == nil }
+            .sorted { (sleptAt[$0.id] ?? .distantPast) < (sleptAt[$1.id] ?? .distantPast) }
+            .map(\.id)
+        let background = sessions.filter { $0.key != selectedID }
+            .sorted { $0.value.lastActive < $1.value.lastActive }
+            .map(\.key)
+        let plan = CacheTrimmer.plan(cache: usage.mapValues(\.cache), order: asleep + background, limit: limit)
+        guard !plan.isEmpty else { return }
+        for id in plan { await clearCache(id) }
+        log.write("cache.trimmed", ["accounts": plan.count, "limitMB": settings.cacheLimitMB])
+    }
+
+    // MARK: Trackers & links
+
+    private func blocksTrackers(_ account: Account) -> Bool {
+        TrackerRules.applies(to: account, enabled: settings.blockTrackers)
+    }
+
+    private func applyTrackerRules() {
+        for (id, session) in sessions {
+            guard let account = account(id) else { continue }
+            session.setTrackerRules(blocksTrackers(account) ? trackerRules : nil)
+        }
+    }
+
+    func openExternally(_ url: URL) {
+        BrowserChoice.open(url, with: settings.browserBundleID)
+    }
+
+    // MARK: Backup
+
+    private static func fileDate() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH.mm"
+        return formatter.string(from: Date())
+    }
+
+    private func showError(_ title: String, _ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
+    }
+
+    func exportSettings() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "ChatDock cài đặt \(Self.fileDate()).json"
+        panel.allowedContentTypes = [.json]
+        panel.message = "Tệp gồm tài khoản, nhóm và cài đặt. Không có phiên đăng nhập, mật khẩu hay nội dung tin nhắn."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let backup = SettingsBackup(
+            appVersion: Bundle.main.shortVersion, exportedAt: Date(),
+            accounts: accounts, workspaces: workspaces, settings: settings
+        )
+        do {
+            try backup.encoded().write(to: url, options: .atomic)
+            log.write("settings.exported", ["accounts": accounts.count, "workspaces": workspaces.count])
+        } catch {
+            showError("Không xuất được cài đặt", error.localizedDescription)
+        }
+    }
+
+    func importSettings() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.message = "Chọn tệp cài đặt đã xuất từ ChatDock."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let backup: SettingsBackup
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= SettingsBackup.maxFileSize else { throw SettingsBackup.ImportError.tooLarge }
+            backup = try SettingsBackup.decode(Data(contentsOf: url))
+        } catch {
+            showError("Không nhập được tệp này", error.localizedDescription)
+            return
+        }
+        let plan = backup.plan(existing: accounts, workspaces: workspaces, reserved: Set(pendingStoreRemovals))
+        var lines = [plan.accounts.isEmpty ? "Không có tài khoản mới." : "\(plan.accounts.count) tài khoản mới, cần đăng nhập lại sau khi nhập."]
+        if !plan.workspaces.isEmpty { lines.append("\(plan.workspaces.count) nhóm làm việc mới.") }
+        if plan.alreadyPresent > 0 { lines.append("\(plan.alreadyPresent) tài khoản đã có sẵn, giữ nguyên.") }
+        if plan.invalid > 0 { lines.append("\(plan.invalid) tài khoản bị bỏ qua vì dịch vụ hoặc địa chỉ không hợp lệ.") }
+        lines.append("Khoá app, phím tắt, quyền riêng tư, trình duyệt và giới hạn cache của máy này được giữ nguyên.")
+        let alert = NSAlert()
+        alert.messageText = "Nhập cài đặt từ “\(url.lastPathComponent)”?"
+        alert.informativeText = lines.joined(separator: "\n")
+        let useSettings = NSButton(checkboxWithTitle: "Dùng cả cài đặt chung trong tệp", target: nil, action: nil)
+        useSettings.state = .on
+        useSettings.sizeToFit()
+        alert.accessoryView = useSettings
+        alert.addButton(withTitle: "Nhập")
+        alert.addButton(withTitle: "Huỷ")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        workspaces.append(contentsOf: plan.workspaces)
+        accounts.append(contentsOf: plan.accounts)
+        if useSettings.state == .on { settings = settings.importing(backup.settings) }
+        saveProfile()
+        log.write("settings.imported", [
+            "accounts": plan.accounts.count, "workspaces": plan.workspaces.count,
+            "skipped": plan.alreadyPresent + plan.invalid, "settings": useSettings.state == .on,
+        ])
+        if selectedID == nil, let first = plan.accounts.first { select(first.id) }
+        var delay = 0.0
+        for account in plan.accounts where account.sleepPolicy == .alwaysAwake {
+            delay += 0.7
+            let id = account.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.wake(id) }
+        }
+    }
+
+    func resetSettings() {
+        let alert = NSAlert()
+        alert.messageText = "Đặt lại cài đặt về mặc định?"
+        alert.informativeText = "Tài khoản, phiên đăng nhập và khoá app được giữ lại. Không hoàn tác được: muốn giữ bản sao, hãy bấm Huỷ rồi xuất cài đặt trước."
+        alert.addButton(withTitle: "Đặt lại")
+        alert.addButton(withTitle: "Huỷ")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        settings = settings.resetToDefaults()
+        log.write("settings.reset")
+    }
+
+    func exportDiagnostics() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "ChatDock nhật ký \(Self.fileDate()).txt"
+        panel.allowedContentTypes = [.plainText]
+        panel.message = "Nhật ký chỉ có thời điểm và số liệu kỹ thuật, không có nội dung tin nhắn hay tên người."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let header = [
+            "ChatDock \(Bundle.main.shortVersion) (\(build))",
+            "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "Xuất lúc \(ISO8601DateFormatter().string(from: Date()))",
+            "Tài khoản: \(accounts.count), đang chạy: \(sessions.count)",
+            "Dịch vụ: \(Set(accounts.map(\.serviceID)).sorted().joined(separator: ", "))",
+        ]
+        do {
+            try DiagnosticsExport.text(log: paths.diagnostics, header: header).write(to: url, atomically: true, encoding: .utf8)
+            log.write("diagnostics.exported")
+        } catch {
+            showError("Không xuất được nhật ký", error.localizedDescription)
+        }
+    }
+
     // MARK: Settings
 
     var launchAtLogin: Bool {
@@ -860,6 +1118,7 @@ final class AppModel: ObservableObject {
             pendingStoreRemovals = profile.pendingStoreRemovals
             workspaces = profile.workspaces
             currentWorkspaceID = workspaces.contains { $0.id == profile.currentWorkspaceID } ? profile.currentWorkspaceID : nil
+            awakeAtLastQuit = profile.awakeAccountIDs
         } catch {
             log.write("profile.decode.failed", ["error": "\(error)"])
             try? FileManager.default.copyItem(at: paths.profile, to: paths.profile.appendingPathExtension("broken"))
@@ -874,6 +1133,9 @@ final class AppModel: ObservableObject {
         profile.pendingStoreRemovals = pendingStoreRemovals
         profile.workspaces = workspaces
         profile.currentWorkspaceID = currentWorkspaceID
+        profile.awakeAccountIDs = sessions.filter { $0.key != checking?.id }
+            .sorted { $0.value.lastActive > $1.value.lastActive }
+            .map(\.key)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(profile) else { return }

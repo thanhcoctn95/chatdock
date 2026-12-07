@@ -428,6 +428,8 @@ struct Account: Codable, Identifiable, Hashable {
     var hidePreview = false
     /// Blurs the page until the mouse is over it.
     var blurContent = false
+    /// Lets this account opt out while tracker blocking is on in Settings.
+    var blockTrackers = true
 
     init(
         id: UUID = UUID(), serviceID: String, name: String, customURL: String? = nil,
@@ -471,6 +473,7 @@ struct Account: Codable, Identifiable, Hashable {
         sound = try c.decodeIfPresent(String.self, forKey: .sound) ?? NotificationSounds.standard
         hidePreview = try c.decodeIfPresent(Bool.self, forKey: .hidePreview) ?? false
         blurContent = try c.decodeIfPresent(Bool.self, forKey: .blurContent) ?? false
+        blockTrackers = try c.decodeIfPresent(Bool.self, forKey: .blockTrackers) ?? true
     }
 
     /// Inverting a page that already has a dark theme would make it light again, so an
@@ -555,6 +558,19 @@ struct AppSettings: Codable, Equatable {
     /// When off the inbox keeps only who wrote, not the message text.
     var inboxSaveText = true
     var showSenderPictures = true
+    var blockTrackers = false
+    /// Most accounts awake at once; 0 = no limit.
+    var awakeLimit = 0
+    var checkWhileAsleep = false
+    var checkIntervalMinutes = 30
+    /// Wakes the accounts that were awake when ChatDock quit.
+    var reopenAwakeAccounts = true
+    /// Clears caches above this total, in MB; 0 = never.
+    var cacheLimitMB = 0
+    /// Browser for links that leave a service; nil = the macOS default.
+    var browserBundleID: String?
+    /// Wide sidebar with names and a status line; off = narrow, icons with short names.
+    var sidebarExpanded = false
 
     init() {}
 
@@ -598,6 +614,43 @@ struct AppSettings: Codable, Equatable {
         globalHotKey = try c.decodeIfPresent(HotKeyCombo.self, forKey: .globalHotKey)
         inboxSaveText = try c.decodeIfPresent(Bool.self, forKey: .inboxSaveText) ?? true
         showSenderPictures = try c.decodeIfPresent(Bool.self, forKey: .showSenderPictures) ?? true
+        blockTrackers = try c.decodeIfPresent(Bool.self, forKey: .blockTrackers) ?? false
+        awakeLimit = try c.decodeIfPresent(Int.self, forKey: .awakeLimit) ?? 0
+        checkWhileAsleep = try c.decodeIfPresent(Bool.self, forKey: .checkWhileAsleep) ?? false
+        checkIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .checkIntervalMinutes) ?? 30
+        reopenAwakeAccounts = try c.decodeIfPresent(Bool.self, forKey: .reopenAwakeAccounts) ?? true
+        cacheLimitMB = try c.decodeIfPresent(Int.self, forKey: .cacheLimitMB) ?? 0
+        browserBundleID = try c.decodeIfPresent(String.self, forKey: .browserBundleID)
+        sidebarExpanded = try c.decodeIfPresent(Bool.self, forKey: .sidebarExpanded) ?? false
+    }
+
+    /// Settings taken from a backup, except those that belong to this Mac: app lock, shortcuts,
+    /// downloads, privacy, how the inbox keeps notifications, the browser and the cache limit.
+    func importing(_ other: AppSettings) -> AppSettings {
+        var result = other
+        result.lockEnabled = lockEnabled
+        result.autoLockMinutes = autoLockMinutes
+        result.lockWithScreen = lockWithScreen
+        result.globalHotKey = globalHotKey
+        result.askDownloadLocation = askDownloadLocation
+        result.notificationPreview = notificationPreview
+        result.blurWhenInactive = blurWhenInactive
+        result.blockTrackers = blockTrackers
+        result.inboxKeepDays = inboxKeepDays
+        result.inboxSaveText = inboxSaveText
+        result.showSenderPictures = showSenderPictures
+        result.browserBundleID = browserBundleID
+        result.cacheLimitMB = cacheLimitMB
+        return result
+    }
+
+    /// Defaults for everything except app lock.
+    func resetToDefaults() -> AppSettings {
+        var fresh = AppSettings()
+        fresh.lockEnabled = lockEnabled
+        fresh.autoLockMinutes = autoLockMinutes
+        fresh.lockWithScreen = lockWithScreen
+        return fresh
     }
 }
 
@@ -610,6 +663,8 @@ struct Profile: Codable {
     var workspaces: [Workspace] = []
     /// nil = every account.
     var currentWorkspaceID: UUID?
+    /// Awake when last saved, most recently used first.
+    var awakeAccountIDs: [UUID] = []
 
     init() {}
 
@@ -621,6 +676,7 @@ struct Profile: Codable {
         pendingStoreRemovals = try c.decodeIfPresent([UUID].self, forKey: .pendingStoreRemovals) ?? []
         workspaces = try c.decodeIfPresent([Workspace].self, forKey: .workspaces) ?? []
         currentWorkspaceID = try c.decodeIfPresent(UUID.self, forKey: .currentWorkspaceID)
+        awakeAccountIDs = try c.decodeIfPresent([UUID].self, forKey: .awakeAccountIDs) ?? []
     }
 
     /// Accounts shown in the sidebar for a workspace; a missing workspace shows everything.

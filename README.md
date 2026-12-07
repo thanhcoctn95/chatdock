@@ -8,7 +8,8 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 ## Tính năng
 
 - Thanh bên trái: tài khoản kèm số tin chưa đọc, ⌘1…⌘9 để chuyển, chuột phải để có thêm tuỳ chọn.
-  Ẩn/hiện bằng ⌃⌘S.
+  Nút thanh bên trên thanh công cụ (hoặc ⌃⌘S) đổi giữa dạng hẹp (biểu tượng) và dạng rộng (tên,
+  trạng thái, ghi chú, số tin chưa đọc).
 - Thanh trên cùng: tên tài khoản, bảng lệnh (⌘K), tải xuống (tiến độ, mở/hiện tệp), tải lại và menu
   "…" (Cho ngủ, Về trang chủ, Đặt trang này làm trang chủ, Nhân bản, Cài đặt, Xoá).
 - Thông báo macOS cho tin nhắn mới. Bấm vào thông báo sẽ mở đúng tài khoản và cuộc trò chuyện.
@@ -32,7 +33,13 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
   ẩn nội dung xem trước trong thông báo và làm mờ nội dung khi không dùng.
 - Hộp thư chia theo ngày (Hôm nay, Hôm qua…), hiện ảnh người gửi, xoá tin đã đọc hoặc xoá tất cả;
   có thể chọn không lưu nội dung tin nhắn.
-- Chế độ "Ngủ khi không dùng" giúp tiết kiệm RAM. Đăng xuất từng tài khoản, chỉnh cỡ chữ (⌘= / ⌘-).
+- Chế độ "Ngủ khi không dùng" giúp tiết kiệm RAM. Có thể giới hạn số tài khoản thức cùng lúc, mở lại
+  các tài khoản đang chạy khi khởi động, và kiểm tra tin mới khi ngủ (mở trang nền khoảng 40 giây để
+  đọc số chưa đọc, mỗi lần một tài khoản, không áp dụng cho Zalo).
+- Chặn tracker (thử nghiệm, WebKit content rule list, chỉ chặn yêu cầu bên thứ ba tới danh sách máy
+  chủ quảng cáo/đo lường), tự xoá cache khi vượt ngưỡng, chọn trình duyệt mở liên kết ngoài.
+- Xuất/nhập cài đặt ra tệp JSON (không có cookie, mật khẩu hay tin nhắn), đặt lại mặc định, xuất
+  nhật ký chẩn đoán, lịch sử phiên bản trong Cài đặt › Giới thiệu. Đăng xuất từng tài khoản, chỉnh cỡ chữ (⌘= / ⌘-).
 - Hỗ trợ tải tệp về thư mục Tải về, chọn tệp để gửi, camera và micro khi gọi.
 
 ## Build
@@ -40,11 +47,12 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 ```sh
 ./scripts/build-app.sh   # tạo build/ChatDock.app (tự ký bằng chứng chỉ Apple Development nếu có)
 ./scripts/install.sh     # build, cài vào /Applications và mở app
-swift test               # test hộp thư (FTS5), nguồn tin nhắn, script đếm tin chưa đọc, giờ yên lặng, dung lượng, tuỳ chọn trang
+swift test               # test hộp thư (FTS5), nguồn tin nhắn, script đếm tin chưa đọc, giờ yên lặng, dung lượng, tuỳ chọn trang, chặn tracker, sao lưu
 ```
 
 Mở thẳng một màn hình để kiểm tra: `open /Applications/ChatDock.app --args -debugOpen settings:storage`
-(hoặc `add-service`, `inbox`, `palette`, `edit-account`, `find -debugFind <chữ>`, `settings:<mục>`).
+(hoặc `add-service`, `inbox`, `palette`, `edit-account`, `find -debugFind <chữ>`, `settings:<mục>`,
+`toggle-sidebar`).
 Thêm `-debugSupportDir /tmp/thu-muc` để chạy với một hồ sơ thử thay vì hồ sơ thật. Với `install.sh`, đặt
 `CHATDOCK_APP_ARGS="-debugOpen settings"` và `CHATDOCK_OPEN_ARGS=-g` để mở dưới nền.
 

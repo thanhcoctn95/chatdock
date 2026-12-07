@@ -1,0 +1,279 @@
+import AppKit
+import WebKit
+
+/// Requests to well-known ad and analytics servers, blocked with a WebKit content rule list.
+enum TrackerRules {
+    /// Bump the suffix whenever `domains` changes: WebKit keeps compiled lists by identifier.
+    static let identifier = "chatdock-trackers-1"
+    /// Pages of these services break or show errors when their analytics calls fail.
+    static let excludedServices: Set<String> = ["zalo", "zalo-oa", "youtube"]
+
+    static let domains = [
+        "google-analytics.com", "googletagmanager.com", "googleadservices.com", "googlesyndication.com",
+        "doubleclick.net", "adservice.google.com", "scorecardresearch.com", "quantserve.com",
+        "hotjar.com", "hotjar.io", "mixpanel.com", "amplitude.com", "segment.io", "cdn.segment.com",
+        "fullstory.com", "mouseflow.com", "crazyegg.com", "clarity.ms", "bat.bing.com",
+        "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "adnxs.com", "rubiconproject.com",
+        "pubmatic.com", "openx.net", "casalemedia.com", "moatads.com", "smartadserver.com",
+        "amazon-adsystem.com", "ads-twitter.com", "analytics.twitter.com", "px.ads.linkedin.com",
+        "analytics.tiktok.com", "mc.yandex.ru", "nr-data.net", "adroll.com", "demdex.net",
+        "omtrdc.net", "chartbeat.com", "chartbeat.net", "heapanalytics.com", "branch.io",
+    ]
+
+    /// Only third-party loads are blocked, so a service's own pages never lose their own requests.
+    static var json: String {
+        let rules: [[String: Any]] = domains.map { domain in
+            let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
+            return [
+                "trigger": ["url-filter": "^[^:]+://+([^:/]+\\.)?\(escaped)[:/]", "load-type": ["third-party"]],
+                "action": ["type": "block"],
+            ]
+        }
+        let data = (try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys])) ?? Data("[]".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func applies(to account: Account, enabled: Bool) -> Bool {
+        enabled && account.blockTrackers && !excludedServices.contains(account.serviceID)
+    }
+
+    @MainActor
+    static func load(from custom: WKContentRuleListStore? = nil) async -> WKContentRuleList? {
+        guard let store = custom ?? WKContentRuleListStore.default() else { return nil }
+        let existing: WKContentRuleList? = await withCheckedContinuation { done in
+            store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in done.resume(returning: list) }
+        }
+        if let existing { return existing }
+        return await withCheckedContinuation { done in
+            store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { list, _ in
+                done.resume(returning: list)
+            }
+        }
+    }
+}
+
+enum CacheTrimmer {
+    /// Accounts whose cache gets cleared, taken in `order`, until the total fits under `limit`.
+    static func plan(cache: [UUID: Int64], order: [UUID], limit: Int64) -> [UUID] {
+        var total = cache.values.reduce(0, +)
+        var result: [UUID] = []
+        for id in order {
+            guard total > limit else { break }
+            guard let size = cache[id], size > 0 else { continue }
+            result.append(id)
+            total -= size
+        }
+        return result
+    }
+}
+
+enum AwakeLimit {
+    struct Candidate {
+        let id: UUID
+        let lastActive: Date
+        /// False for the open account, Always-awake accounts and ones on a call or downloading.
+        let canSleep: Bool
+    }
+
+    /// Background accounts to put to sleep, unused longest first. Accounts that cannot sleep still
+    /// count, so at times more than `limit` stay awake.
+    static func toSleep(_ awake: [Candidate], limit: Int) -> [UUID] {
+        guard limit > 0, awake.count > limit else { return [] }
+        return awake.filter(\.canSleep)
+            .sorted { $0.lastActive < $1.lastActive }
+            .prefix(awake.count - limit)
+            .map(\.id)
+    }
+}
+
+enum SleepCheck {
+    /// Left out: reloading Zalo in the background has not been shown to be safe for its session.
+    static let excludedServices: Set<String> = ["zalo", "zalo-oa"]
+    /// How long a sleeping account's page stays loaded to read its unread count.
+    static let duration: TimeInterval = 40
+    /// Gap between two checks, so only one account loads at a time.
+    static let spacing: TimeInterval = 120
+
+    static func eligible(_ account: Account) -> Bool {
+        account.sleepPolicy == .smart && !excludedServices.contains(account.serviceID)
+    }
+
+    /// The account asleep longest, once it has slept at least `interval`.
+    static func next(asleep: [(id: UUID, since: Date)], interval: TimeInterval, now: Date) -> UUID? {
+        asleep.filter { now.timeIntervalSince($0.since) >= interval }.min { $0.since < $1.since }?.id
+    }
+}
+
+/// Accounts, workspaces and settings in a file. Holds no cookies, proxy passwords or messages.
+struct SettingsBackup: Codable {
+    static let formatName = "chatdock-settings"
+    static let currentVersion = 1
+    static let maxFileSize = 5_000_000
+
+    var format = SettingsBackup.formatName
+    var version = SettingsBackup.currentVersion
+    var appVersion: String
+    var exportedAt: Date
+    var accounts: [Account]
+    var workspaces: [Workspace]
+    var settings: AppSettings
+
+    enum ImportError: LocalizedError {
+        case tooLarge, notBackup, newerVersion
+
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: "Tệp quá lớn để là tệp cài đặt ChatDock."
+            case .notBackup: "Đây không phải tệp cài đặt xuất từ ChatDock, hoặc tệp đã bị hỏng."
+            case .newerVersion: "Tệp được xuất từ phiên bản ChatDock mới hơn. Hãy cập nhật ChatDock rồi thử lại."
+            }
+        }
+    }
+
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(self)
+    }
+
+    static func decode(_ data: Data) throws -> SettingsBackup {
+        guard data.count <= maxFileSize else { throw ImportError.tooLarge }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let backup = try? decoder.decode(SettingsBackup.self, from: data), backup.format == formatName else {
+            throw ImportError.notBackup
+        }
+        guard backup.version <= currentVersion else { throw ImportError.newerVersion }
+        return backup
+    }
+
+    struct Plan {
+        var accounts: [Account] = []
+        var workspaces: [Workspace] = []
+        /// Already in ChatDock (same account id); left as they are.
+        var alreadyPresent = 0
+        /// Unknown service or unusable web address.
+        var invalid = 0
+    }
+
+    /// What importing adds. `reserved` are ids whose old data store may still exist on disk.
+    func plan(existing: [Account], workspaces local: [Workspace], reserved: Set<UUID> = []) -> Plan {
+        var plan = Plan()
+        var knownWorkspaces = Set(local.map(\.id))
+        for workspace in workspaces where !knownWorkspaces.contains(workspace.id) {
+            var clean = workspace
+            clean.name = String(clean.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+            if clean.name.isEmpty { clean.name = "Nhóm" }
+            if !Workspace.symbols.contains(clean.symbol) { clean.symbol = Workspace.symbols[0] }
+            plan.workspaces.append(clean)
+            knownWorkspaces.insert(clean.id)
+        }
+        let existingIDs = Set(existing.map(\.id))
+        var taken = existingIDs.union(reserved)
+        for account in accounts {
+            if existingIDs.contains(account.id) { plan.alreadyPresent += 1; continue }
+            guard var clean = Self.sanitize(account) else { plan.invalid += 1; continue }
+            if taken.contains(clean.id) { clean.id = UUID() }
+            taken.insert(clean.id)
+            if let workspace = clean.workspaceID, !knownWorkspaces.contains(workspace) { clean.workspaceID = nil }
+            plan.accounts.append(clean)
+        }
+        return plan
+    }
+
+    /// A hand-edited or damaged file must not smuggle in a non-web start page or absurd values.
+    static func sanitize(_ account: Account) -> Account? {
+        var clean = account
+        guard ServiceCatalog.all.contains(where: { $0.id == clean.serviceID }) else { return nil }
+        if clean.service.isCustom {
+            guard let raw = clean.customURL, let url = URL(string: raw), WebSession.isWebScheme(url),
+                  url.host?.isEmpty == false else { return nil }
+        } else {
+            clean.customURL = nil
+        }
+        if let home = clean.homeURL {
+            let url = URL(string: home)
+            if url == nil || !WebSession.isWebScheme(url!) || !url!.belongs(to: clean.allowedDomains) { clean.homeURL = nil }
+        }
+        clean.name = String(clean.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        if clean.name.isEmpty { clean.name = clean.service.isCustom ? (clean.defaultURL.host ?? "Trang web") : clean.service.name }
+        clean.note = String(clean.note.prefix(500))
+        clean.customCSS = String(clean.customCSS.prefix(20_000))
+        clean.zoom = min(max(clean.zoom, 0.5), 2.5)
+        if let proxy = clean.proxy, !proxy.isValid { clean.proxy = nil }
+        let sounds = [NotificationSounds.standard, NotificationSounds.none] + NotificationSounds.system
+        if !sounds.contains(clean.sound) { clean.sound = NotificationSounds.standard }
+        return clean
+    }
+}
+
+struct BrowserApp: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let url: URL
+}
+
+enum BrowserChoice {
+    /// Apps that open https links, ChatDock itself excluded.
+    static func installed() -> [BrowserApp] {
+        var seen = Set<String>()
+        let own = Bundle.main.bundleIdentifier
+        return NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!)
+            .compactMap { url -> BrowserApp? in
+                guard let id = Bundle(url: url)?.bundleIdentifier, id != own, seen.insert(id).inserted else { return nil }
+                return BrowserApp(id: id, name: url.deletingPathExtension().lastPathComponent, url: url)
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Falls back to the default browser when the chosen one was removed.
+    static func open(_ url: URL, with bundleID: String?) {
+        if let bundleID, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+enum DiagnosticsExport {
+    /// The rotated log first, then the current one, under a `#` header.
+    static func text(log: URL, header: [String]) -> String {
+        var parts = header.map { "# " + $0 }
+        for url in [log.appendingPathExtension("old"), log] {
+            if let content = try? String(contentsOf: url, encoding: .utf8) {
+                let trimmed = content.trimmingCharacters(in: .newlines)
+                if !trimmed.isEmpty { parts.append(trimmed) }
+            }
+        }
+        return parts.joined(separator: "\n") + "\n"
+    }
+}
+
+struct VersionNote: Identifiable {
+    let version: String
+    let date: String
+    let changes: [String]
+    var id: String { version }
+}
+
+enum VersionHistory {
+    /// Newest first. The first entry must match CFBundleShortVersionString.
+    static let all: [VersionNote] = [
+        VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
+            "Cài đặt chia mục, trang Lưu trữ, biểu tượng thanh menu, giờ yên lặng và khoá app.",
+            "Nhóm làm việc, proxy HTTP/SOCKS5 và chế độ WebRTC riêng từng tài khoản, phím tắt toàn cục, tìm trong trang.",
+            "Màu, ghi chú, giao diện, đảo màu, CSS riêng, tắt tiếng và âm báo riêng từng tài khoản.",
+            "Hộp thư chia theo ngày, ảnh người gửi, xoá tin đã đọc.",
+            "Chặn tracker, tự xoá cache, giới hạn số tài khoản thức, kiểm tra tin mới khi ngủ, mở lại tài khoản đang chạy.",
+            "Chọn trình duyệt mở liên kết, xuất/nhập và đặt lại cài đặt, xuất nhật ký chẩn đoán.",
+        ]),
+        VersionNote(version: "0.1.0", date: "07/12/2026", changes: [
+            "Bản đầu tiên: nhiều tài khoản mỗi dịch vụ, mỗi tài khoản một kho cookie riêng.",
+            "24 dịch vụ (Zalo, Messenger, Telegram, WhatsApp, kênh bán hàng, công cụ làm việc…) và trang tuỳ chỉnh.",
+            "Thông báo macOS, hộp thư thông báo tìm không dấu, số tin chưa đọc trên Dock.",
+            "Thanh công cụ, bảng lệnh ⌘K, tải tệp, chế độ ngủ tiết kiệm RAM.",
+        ]),
+    ]
+}

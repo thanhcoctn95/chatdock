@@ -4,43 +4,53 @@ struct SidebarView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
+        let expanded = model.settings.sidebarExpanded
         VStack(spacing: 0) {
             if !model.workspaces.isEmpty {
-                WorkspaceSwitcher()
+                WorkspaceSwitcher(expanded: expanded)
                     .padding(.top, 8)
                     .padding(.bottom, 4)
                 Divider().padding(.horizontal, 14)
             }
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 10) {
+                VStack(spacing: expanded ? 2 : 10) {
                     let visible = model.visibleAccounts
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, account in
-                        SidebarAccountButton(account: account, index: index, count: visible.count)
+                        SidebarAccountButton(account: account, index: index, count: visible.count, expanded: expanded)
                     }
                     Button {
                         model.showingAddAccount = true
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                            )
-                            .contentShape(Rectangle())
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus")
+                                .font(.system(size: expanded ? 15 : 18, weight: .semibold))
+                                .frame(width: expanded ? 36 : 44, height: expanded ? 36 : 44)
+                                .background(
+                                    RoundedRectangle(cornerRadius: expanded ? 10 : 12, style: .continuous)
+                                        .strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                                )
+                            if expanded {
+                                Text("Thêm tài khoản").font(.system(size: 13))
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, expanded ? 8 : 0)
+                        .padding(.vertical, expanded ? 4 : 0)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Thêm tài khoản (⌘N)")
-                    .padding(.top, 2)
+                    .padding(.top, expanded ? 4 : 2)
                 }
                 .padding(.vertical, 12)
+                .padding(.horizontal, expanded ? 8 : 0)
                 .frame(maxWidth: .infinity)
             }
 
             Divider().padding(.horizontal, 14)
 
-            VStack(spacing: 6) {
+            let tools = Group {
                 SidebarToolButton(
                     symbol: "tray.full", help: "Hộp thư thông báo (⇧⌘I)",
                     active: model.panel == .inbox, badge: model.inboxUnread
@@ -62,6 +72,13 @@ struct SidebarView: View {
                     model.panel = model.panel == .settings ? .web : .settings
                 }
             }
+            Group {
+                if expanded {
+                    HStack(spacing: 4) { tools; Spacer(minLength: 0) }.padding(.horizontal, 10)
+                } else {
+                    VStack(spacing: 6) { tools }
+                }
+            }
             .padding(.vertical, 10)
         }
         .frame(maxWidth: .infinity)
@@ -73,6 +90,7 @@ struct SidebarView: View {
 /// workspace has unread messages.
 private struct WorkspaceSwitcher: View {
     @EnvironmentObject private var model: AppModel
+    let expanded: Bool
 
     var body: some View {
         let current = model.currentWorkspace
@@ -98,21 +116,37 @@ private struct WorkspaceSwitcher: View {
                 model.panel = .settings
             }
         } label: {
-            VStack(spacing: 2) {
-                Image(systemName: current?.symbol ?? "square.stack")
-                    .font(.system(size: 15, weight: .medium))
-                    .overlay(alignment: .topTrailing) {
-                        if elsewhere > 0 {
-                            Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 6, y: -3)
-                        }
+            let icon = Image(systemName: current?.symbol ?? "square.stack")
+                .font(.system(size: 15, weight: .medium))
+                .overlay(alignment: .topTrailing) {
+                    if elsewhere > 0 {
+                        Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 6, y: -3)
                     }
-                Text(current?.name ?? "Tất cả")
-                    .font(.system(size: 10, weight: .medium))
-                    .lineLimit(1)
-                    .frame(maxWidth: 70)
+                }
+            Group {
+                if expanded {
+                    HStack(spacing: 8) {
+                        icon.frame(width: 22)
+                        Text(current?.name ?? "Tất cả tài khoản")
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(width: 224, height: 34)
+                } else {
+                    VStack(spacing: 2) {
+                        icon
+                        Text(current?.name ?? "Tất cả")
+                            .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: 70)
+                    }
+                    .frame(width: 72, height: 40)
+                }
             }
             .foregroundStyle(.secondary)
-            .frame(width: 72, height: 40)
             .contentShape(Rectangle())
         }
         .menuStyle(.button)
@@ -132,6 +166,7 @@ private struct SidebarAccountButton: View {
     let account: Account
     let index: Int
     let count: Int
+    let expanded: Bool
 
     var body: some View {
         let selected = model.selectedID == account.id && model.panel == .web
@@ -141,37 +176,85 @@ private struct SidebarAccountButton: View {
         Button {
             model.select(account.id)
         } label: {
-            VStack(spacing: 4) {
-                AccountTile(account: account)
-                    .opacity(asleep ? 0.45 : 1)
-                    .saturation(asleep ? 0.3 : 1)
-                    .overlay(alignment: .topTrailing) {
-                        if badge > 0 { CountBadge(count: badge).offset(x: 8, y: -7) }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if asleep {
-                            statusIcon("moon.zzz.fill")
-                        } else if !account.notificationsEnabled {
-                            statusIcon("bell.slash.fill")
-                        }
-                    }
-                    .padding(3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2.5)
-                    )
-                Text(account.name)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? .primary : .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 68)
+            Group {
+                if expanded {
+                    expandedRow(selected: selected, asleep: asleep, badge: badge)
+                } else {
+                    compactTile(selected: selected, asleep: asleep, badge: badge)
+                }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(helpText)
         .contextMenu { menu(asleep: asleep) }
+    }
+
+    private func tile(size: CGFloat, asleep: Bool) -> some View {
+        AccountTile(account: account, size: size)
+            .opacity(asleep ? 0.45 : 1)
+            .saturation(asleep ? 0.3 : 1)
+            .overlay(alignment: .bottomTrailing) {
+                if asleep {
+                    statusIcon("moon.zzz.fill")
+                } else if !account.notificationsEnabled {
+                    statusIcon("bell.slash.fill")
+                }
+            }
+    }
+
+    private func compactTile(selected: Bool, asleep: Bool, badge: Int) -> some View {
+        VStack(spacing: 4) {
+            tile(size: 44, asleep: asleep)
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 { CountBadge(count: badge).offset(x: 8, y: -7) }
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2.5)
+                )
+            Text(account.name)
+                .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 68)
+        }
+    }
+
+    private func expandedRow(selected: Bool, asleep: Bool, badge: Int) -> some View {
+        HStack(spacing: 10) {
+            tile(size: 36, asleep: asleep)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(account.name)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected || !asleep ? .primary : .secondary)
+                Text(status(asleep: asleep, badge: badge))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+            Spacer(minLength: 0)
+            if badge > 0 { CountBadge(count: badge) }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.2) : .clear)
+        )
+    }
+
+    /// Second line of a wide sidebar row.
+    private func status(asleep: Bool, badge: Int) -> String {
+        if asleep { return "Đang ngủ" }
+        if badge > 0 { return "\(badge) tin chưa đọc" }
+        let note = account.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { return note }
+        if !account.notificationsEnabled { return "Đã tắt thông báo" }
+        return account.service.isCustom ? (account.defaultURL.host ?? account.service.name) : account.service.name
     }
 
     private var helpText: String {

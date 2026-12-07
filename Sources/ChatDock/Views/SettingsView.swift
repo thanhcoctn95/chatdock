@@ -93,6 +93,7 @@ private extension View {
 
 private struct GeneralSettings: View {
     @EnvironmentObject private var model: AppModel
+    @State private var browsers: [BrowserApp] = []
 
     var body: some View {
         Form {
@@ -105,26 +106,77 @@ private struct GeneralSettings: View {
             Section("Hiển thị") {
                 Toggle("Biểu tượng trên thanh menu (kèm số tin chưa đọc)", isOn: $model.settings.menuBarIcon)
                 Toggle("Hiện tổng số tin chưa đọc trên Dock", isOn: $model.settings.dockBadge)
+                Toggle("Thanh bên mở rộng (tên và trạng thái tài khoản)", isOn: $model.settings.sidebarExpanded)
             }
             Section {
                 Stepper(value: $model.settings.sleepAfterMinutes, in: 5...240, step: 5) {
                     Text("Cho ngủ sau \(model.settings.sleepAfterMinutes) phút không xem")
                 }
+                Picker("Số tài khoản thức cùng lúc", selection: $model.settings.awakeLimit) {
+                    Text("Không giới hạn").tag(0)
+                    ForEach([2, 3, 5, 8, 10], id: \.self) { Text("\($0)").tag($0) }
+                }
+                Toggle("Mở lại các tài khoản đang chạy khi khởi động", isOn: $model.settings.reopenAwakeAccounts)
             } header: {
-                Text("Tiết kiệm RAM")
+                Text("Ngủ và tiết kiệm RAM")
             } footer: {
-                Text("Chỉ áp dụng cho tài khoản đặt chế độ “Ngủ khi không dùng”. Tài khoản đang gọi hoặc đang tải tệp không bị cho ngủ.")
+                Text("Áp dụng cho tài khoản “Ngủ khi không dùng”. Khi vượt giới hạn, tài khoản nền lâu không dùng nhất sẽ ngủ. Tài khoản đang xem, đang gọi, đang tải tệp, đang mở cửa sổ đăng nhập hoặc đặt “Luôn chạy” không bao giờ bị cho ngủ, nên đôi khi số tài khoản thức vượt giới hạn.")
                     .settingsFooter()
             }
-            Section("Tải về") {
+            Section {
+                Toggle("Kiểm tra tin mới khi đang ngủ", isOn: $model.settings.checkWhileAsleep)
+                if model.settings.checkWhileAsleep {
+                    Picker("Mỗi tài khoản kiểm tra", selection: $model.settings.checkIntervalMinutes) {
+                        Text("15 phút một lần").tag(15)
+                        Text("30 phút một lần").tag(30)
+                        Text("1 giờ một lần").tag(60)
+                        Text("2 giờ một lần").tag(120)
+                    }
+                }
+            } footer: {
+                Text("Thỉnh thoảng ChatDock mở trang của một tài khoản đang ngủ khoảng nửa phút để đọc số tin chưa đọc rồi cho ngủ lại. Tin mới được báo là “N tin nhắn mới”, không có nội dung. Mỗi lần một tài khoản, cách nhau vài phút. Không áp dụng cho Zalo và Zalo OA. Trong lúc kiểm tra, dịch vụ có thể hiện bạn đang trực tuyến.")
+                    .settingsFooter()
+            }
+            Section("Liên kết và tải về") {
+                Picker("Mở liên kết ra ngoài bằng", selection: $model.settings.browserBundleID) {
+                    Text("Trình duyệt mặc định").tag(String?.none)
+                    if !browsers.isEmpty { Divider() }
+                    ForEach(browsers) { browser in
+                        Label { Text(browser.name) } icon: { Image(nsImage: icon(browser)) }
+                            .tag(String?.some(browser.id))
+                    }
+                    if let chosen = model.settings.browserBundleID, !browsers.contains(where: { $0.id == chosen }) {
+                        Text("\(chosen) (không tìm thấy)").tag(String?.some(chosen))
+                    }
+                }
                 Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
                 Button("Mở thư mục Tải về") {
                     NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
                 }
             }
+            Section {
+                HStack {
+                    Button("Xuất cài đặt…") { model.exportSettings() }
+                    Button("Nhập cài đặt…") { model.importSettings() }
+                    Spacer()
+                    Button("Đặt lại mặc định…", role: .destructive) { model.resetSettings() }
+                }
+            } header: {
+                Text("Sao lưu và đặt lại")
+            } footer: {
+                Text("Tệp xuất gồm tài khoản, nhóm làm việc và cài đặt; không có phiên đăng nhập, mật khẩu proxy hay nội dung tin nhắn. Tài khoản nhập vào cần đăng nhập lại. Đặt lại giữ nguyên tài khoản, phiên đăng nhập và khoá app.")
+                    .settingsFooter()
+            }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
+        .onAppear { browsers = BrowserChoice.installed() }
+    }
+
+    private func icon(_ browser: BrowserApp) -> NSImage {
+        let image = NSWorkspace.shared.icon(forFile: browser.url.path)
+        image.size = NSSize(width: 16, height: 16)
+        return image
     }
 }
 
@@ -326,6 +378,24 @@ private struct StorageSettings: View {
                         }
                     }
                 }
+            }
+
+            Section {
+                Picker("Tự xoá cache khi vượt quá", selection: $model.settings.cacheLimitMB) {
+                    Text("Không tự xoá").tag(0)
+                    Text("500 MB").tag(500)
+                    Text("1 GB").tag(1000)
+                    Text("2 GB").tag(2000)
+                    Text("5 GB").tag(5000)
+                }
+                if model.settings.cacheLimitMB > 0 {
+                    Button("Dọn ngay") { Task { await model.trimCacheIfNeeded(); await measure() } }
+                }
+            } header: {
+                Text("Tự dọn cache")
+            } footer: {
+                Text("Kiểm tra một phút sau khi mở app rồi 6 giờ một lần. Vượt ngưỡng thì xoá cache của tài khoản ngủ lâu nhất trước, không đụng tới tài khoản đang xem. Đăng nhập không bị ảnh hưởng.")
+                    .settingsFooter()
             }
 
             Section("Hộp thư thông báo") {
@@ -541,7 +611,7 @@ private struct ShortcutsSettings: View {
         ]),
         ("Cửa sổ", [
             ("⌘K", "Bảng lệnh"),
-            ("⌃⌘S", "Ẩn/hiện thanh bên"),
+            ("⌃⌘S", "Thu gọn/mở rộng thanh bên"),
             ("⇧⌘I", "Hộp thư thông báo"),
             ("⇧⌘D", "Không làm phiền"),
             ("⌃⌘L", "Khoá ChatDock"),
@@ -607,6 +677,14 @@ private struct PrivacySettings: View {
                 Text("Hữu ích khi chia sẻ màn hình hoặc có người ngồi cạnh. Khi tắt nội dung, thông báo chỉ ghi “Tin nhắn mới”.")
                     .settingsFooter()
             }
+            Section {
+                Toggle("Chặn tracker trong trang", isOn: $model.settings.blockTrackers)
+            } header: {
+                Text("Theo dõi")
+            } footer: {
+                Text("Thử nghiệm: WebKit chặn trang gửi yêu cầu tới các máy chủ quảng cáo và đo lường có trong danh sách của ChatDock (Google Analytics, DoubleClick, Hotjar…). Một số trang có thể hiển thị sai; có thể tắt riêng trong cài đặt từng tài khoản. Không áp dụng cho Zalo, Zalo OA và YouTube. Có hiệu lực với yêu cầu mới, tải lại trang để áp dụng hoàn toàn.")
+                    .settingsFooter()
+            }
             Section("Tải về") {
                 Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
             }
@@ -621,9 +699,14 @@ private struct PrivacySettings: View {
                 Text("Bảo vệ sẵn có")
             }
             Section {
-                Button("Mở nhật ký chẩn đoán") { NSWorkspace.shared.activateFileViewerSelecting([model.paths.diagnostics]) }
+                HStack {
+                    Button("Xuất nhật ký chẩn đoán…") { model.exportDiagnostics() }
+                    Button("Hiện trong Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.paths.diagnostics]) }
+                }
+            } header: {
+                Text("Nhật ký chẩn đoán")
             } footer: {
-                Text("Nhật ký chỉ ghi sự kiện (mở app, lỗi tải trang…), không bao giờ chứa nội dung tin nhắn.")
+                Text("Nhật ký chỉ ghi thời điểm và số liệu kỹ thuật (mở app, tải trang, ngủ, thức…), không bao giờ có nội dung tin nhắn hay tên người. ChatDock không tự gửi nhật ký đi đâu; khi cần hỗ trợ, bạn xuất tệp và tự gửi.")
                     .settingsFooter()
             }
         }
@@ -711,7 +794,28 @@ private struct AboutSettings: View {
                 LabeledContent("macOS", value: ProcessInfo.processInfo.operatingSystemVersionString)
                 HStack {
                     Button("Mở thư mục dữ liệu") { NSWorkspace.shared.open(model.paths.support) }
-                    Button("Mở nhật ký chẩn đoán") { NSWorkspace.shared.activateFileViewerSelecting([model.paths.diagnostics]) }
+                    Button("Xuất nhật ký chẩn đoán…") { model.exportDiagnostics() }
+                }
+            }
+            Section("Lịch sử phiên bản") {
+                ForEach(VersionHistory.all) { note in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("Phiên bản \(note.version)").font(.headline)
+                            if note.version == Bundle.main.shortVersion {
+                                Text("đang dùng").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(note.date).font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(note.changes, id: \.self) { change in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("•").foregroundStyle(.secondary)
+                                Text(change).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
                 }
             }
         }
