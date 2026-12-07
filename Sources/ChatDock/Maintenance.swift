@@ -273,6 +273,7 @@ enum VersionHistory {
             "Giao diện sáng/tối cho ChatDock, nhấp nháy Dock khi có tin mới, tuỳ chọn ẩn số tin trên thanh menu, trạng thái quyền thông báo và nút gửi thông báo thử trong Cài đặt.",
             "Thoát app đóng hẳn các phiên đăng nhập để lần mở sau Zalo không báo đang mở ở tab khác.",
             "Zalo không còn kẹt ở hộp thoại \"đang mở Zalo trên một Tab khác\" hay màn \"Đang đăng nhập...\" khi cửa sổ ChatDock bị cửa sổ khác che, kể cả sau khi app bị tắt đột ngột.",
+            "Messenger đếm lại đúng số hội thoại chưa đọc (trên Dock, thanh bên, thanh menu) sau khi Facebook đổi giao diện danh sách tin.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
             "Cài đặt chia mục, trang Lưu trữ, biểu tượng thanh menu, giờ yên lặng và khoá app.",

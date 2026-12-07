@@ -372,6 +372,15 @@ enum Scripts {
           const links = document.querySelectorAll('a[href*="/t/"][role="link"]');
           if (!links.length) return location.hostname.endsWith('messenger.com') ? fromTitle() : 0;
           const unreadLabel = /unread|chưa đọc|mark as read|đánh dấu là đã đọc/i;
+          // Facebook dropped the unread aria-labels; an unread row now only shows its name and
+          // preview in bold (600+), read rows stay at 400-500.
+          const hasBoldText = (link) => {
+            for (const span of link.querySelectorAll('span')) {
+              const ownText = [...span.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim());
+              if (ownText && parseInt(getComputedStyle(span).fontWeight, 10) >= 600) return true;
+            }
+            return false;
+          };
           const seen = new Set();
           for (const link of links) {
             const href = link.getAttribute('href') || '';
@@ -380,7 +389,7 @@ enum Scripts {
             const row = link.closest('[role="row"], [role="listitem"], [data-testid="mwthreadlist-item"]') || link;
             const labels = [link.getAttribute('aria-label') || ''];
             row.querySelectorAll('[aria-label]').forEach((el) => labels.push(el.getAttribute('aria-label') || ''));
-            if (labels.some((label) => unreadLabel.test(label))) seen.add(thread);
+            if (labels.some((label) => unreadLabel.test(label)) || hasBoldText(link)) seen.add(thread);
           }
           return seen.size;
         },

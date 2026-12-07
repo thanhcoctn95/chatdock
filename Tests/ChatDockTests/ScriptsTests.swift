@@ -194,6 +194,21 @@ final class ScriptsTests: XCTestCase {
         XCTAssertEqual(unread(recorder), 2)
     }
 
+    func testMessengerCountsBoldRowsWithoutUnreadLabels() async {
+        let (webView, recorder) = makeWebView(probe: .messenger)
+        let html = """
+            <title>(2) Messenger | Facebook</title>
+            <div role="grid">
+              <div role="row"><a role="link" href="/messages/e2ee/t/111/"><span style="font-weight:700">Em <img alt="🥰"></span><span style="font-weight:600">Đang ôn đây</span></a><div aria-label="2 phút trước"></div></div>
+              <div role="row"><a role="link" href="/messages/t/222/"><span style="font-weight:500">Nguyễn Hùng</span><span style="font-weight:400">Bạn: ăn khoá tn à</span></a><div aria-label="19 giờ trước"></div></div>
+              <div role="row"><a role="link" href="/messages/t/333/"><span style="font-weight:500">Nhóm</span><span><span style="font-weight:400">Giang đã thêm Hồ</span></span></a></div>
+            </div>
+            """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://www.facebook.com/messages/")!)
+        await wait { self.unread(recorder) != nil }
+        XCTAssertEqual(unread(recorder), 1)
+    }
+
     func testMessengerWithoutListReportsZeroOnFacebook() async {
         let (webView, recorder) = makeWebView(probe: .messenger)
         webView.loadHTMLString("<title>(4) Facebook</title>", baseURL: URL(string: "https://www.facebook.com/messages/")!)
