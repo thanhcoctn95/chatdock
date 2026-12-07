@@ -18,11 +18,7 @@ struct ContentView: View {
                     SleepingView(account: account)
                 }
 
-                switch model.panel {
-                case .inbox: InboxView()
-                case .settings: SettingsView()
-                case .web: EmptyView()
-                }
+                if model.panel == .inbox { InboxView() }
 
                 if model.findVisible, model.panel == .web {
                     HStack {
@@ -52,12 +48,18 @@ struct ContentView: View {
         .sheet(isPresented: $model.showingAddAccount) {
             AddAccountView().environmentObject(model)
         }
-        .sheet(item: $model.editingAccount) { account in
+        .sheet(item: Binding(
+            get: { model.dialogsInSettings ? nil : model.editingAccount },
+            set: { model.editingAccount = $0 }
+        )) { account in
             AccountEditView(account: account).environmentObject(model)
         }
         .alert(
             "Xoá tài khoản?",
-            isPresented: Binding(get: { model.pendingDelete != nil }, set: { if !$0 { model.pendingDelete = nil } }),
+            isPresented: Binding(
+                get: { !model.dialogsInSettings && model.pendingDelete != nil },
+                set: { if !$0 { model.pendingDelete = nil } }
+            ),
             presenting: model.pendingDelete
         ) { account in
             Button("Xoá", role: .destructive) { model.removeAccount(account.id) }

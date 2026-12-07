@@ -3,15 +3,38 @@ import SwiftUI
 struct AccountTile: View {
     let account: Account
     var size: CGFloat = 44
+    /// A picture not saved yet (the account editor's preview).
+    var preview: NSImage? = nil
 
     var body: some View {
-        ServiceTile(service: account.service, glyph: account.glyph, size: size)
+        base
             .overlay {
                 if let color = account.color {
                     RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
                         .strokeBorder(color.color, lineWidth: max(2, size * 0.07))
                 }
             }
+    }
+
+    @ViewBuilder
+    private var base: some View {
+        switch account.iconStyle {
+        case .image:
+            if let image = preview ?? AccountIcons.image(for: account) {
+                PictureTile(image: image, size: size)
+            } else {
+                ServiceTile(service: account.service, glyph: account.glyph, size: size)
+            }
+        case .text:
+            let text = AccountIcons.clean(account.iconText)
+            if text.isEmpty {
+                ServiceTile(service: account.service, glyph: account.glyph, size: size)
+            } else {
+                TextIconTile(text: text, colors: account.color.map { [$0.color] } ?? account.service.colors, size: size)
+            }
+        case .service:
+            ServiceTile(service: account.service, glyph: account.glyph, size: size)
+        }
     }
 }
 

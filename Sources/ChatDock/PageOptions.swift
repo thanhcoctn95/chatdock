@@ -137,7 +137,7 @@ enum SenderPicture {
     }
 
     /// Center-cropped square PNG.
-    static func thumbnail(_ data: Data) -> Data? {
+    static func thumbnail(_ data: Data, side: CGFloat = side) -> Data? {
         guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0,
               let rep = NSBitmapImageRep(
                   bitmapDataPlanes: nil, pixelsWide: Int(side), pixelsHigh: Int(side), bitsPerSample: 8,

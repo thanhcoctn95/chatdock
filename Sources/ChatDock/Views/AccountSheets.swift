@@ -257,6 +257,9 @@ struct AccountEditView: View {
     @State private var proxy: ProxySettings
     @State private var proxyPassword = ""
     @State private var portText: String
+    /// Normalized PNG chosen in this sheet but not saved yet.
+    @State private var iconData: Data?
+    @State private var fetchingIcon = false
 
     init(account: Account) {
         _account = State(initialValue: account)
@@ -317,6 +320,28 @@ struct AccountEditView: View {
                             Label { Text(color.label) } icon: { Image(nsImage: color.swatch) }
                             .tag(AccountColor?.some(color))
                         }
+                    }
+                    Picker("Biểu tượng", selection: $account.iconStyle) {
+                        ForEach(AccountIconStyle.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    if account.iconStyle == .text {
+                        TextField("Chữ hoặc emoji", text: $account.iconText, prompt: Text("ví dụ: Z, SH, 🌸"))
+                            .onChange(of: account.iconText) {
+                                let clean = AccountIcons.clean(account.iconText)
+                                if clean != account.iconText { account.iconText = clean }
+                            }
+                    }
+                    if account.iconStyle == .image {
+                        HStack(spacing: 10) {
+                            AccountTile(account: account, size: 34, preview: iconData.flatMap { NSImage(data: $0) })
+                            Button("Chọn ảnh…") { chooseIconImage() }
+                            Button("Lấy biểu tượng trang") { fetchPageIcon() }
+                                .disabled(!model.awake.contains(account.id) || fetchingIcon)
+                                .help(model.awake.contains(account.id) ? "Đọc biểu tượng từ trang đang mở" : "Tài khoản đang ngủ")
+                            if fetchingIcon { ProgressView().controlSize(.small) }
+                        }
+                        .buttonStyle(.borderless)
                     }
                     TextField("Ghi chú", text: $account.note, prompt: Text("ví dụ: shop Hà Nội, số 0901…"), axis: .vertical)
                         .lineLimit(1...3)
@@ -424,6 +449,26 @@ struct AccountEditView: View {
         }
     }
 
+    private func chooseIconImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.message = "Ảnh sẽ được cắt vuông và thu nhỏ còn 128 px."
+        guard panel.runModal() == .OK, let url = panel.url,
+              let data = try? Data(contentsOf: url),
+              let png = AccountIcons.normalized(data) else { NSSound.beep(); return }
+        iconData = png
+    }
+
+    private func fetchPageIcon() {
+        fetchingIcon = true
+        Task {
+            let png = await model.currentPageIcon(account.id)
+            fetchingIcon = false
+            if let png { iconData = png } else { NSSound.beep() }
+        }
+    }
+
     private func save() {
         let edited = account
         let newURL = AddAccountView.normalize(url)
@@ -463,6 +508,7 @@ struct AccountEditView: View {
             stored.blockTrackers = edited.blockTrackers
             if stored.service.isCustom, let newURL { stored.customURL = newURL }
         }
+        model.setIcon(account.id, style: edited.iconStyle, text: edited.iconText, picture: iconData)
         if edited.workspaceID != model.account(account.id)?.workspaceID {
             model.setWorkspace(edited.workspaceID, for: account.id)
         }

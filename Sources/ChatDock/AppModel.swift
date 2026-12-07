@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 enum Panel {
-    case web, inbox, settings
+    case web, inbox
 }
 
 @MainActor
@@ -31,6 +31,7 @@ final class AppModel: ObservableObject {
             if settings.blockTrackers != oldValue.blockTrackers { applyTrackerRules() }
             if settings.awakeLimit != oldValue.awakeLimit { enforceAwakeLimit() }
             if settings.cacheLimitMB != oldValue.cacheLimitMB { Task { await trimCacheIfNeeded() } }
+            if settings.appAppearance != oldValue.appAppearance { NSApp.appearance = settings.appAppearance.nsAppearance }
         }
     }
     @Published private(set) var workspaces: [Workspace] = []
@@ -60,13 +61,20 @@ final class AppModel: ObservableObject {
     @Published var showingAddAccount = false
     @Published var showingPalette = false
     @Published var sidebarVisibility = NavigationSplitViewVisibility.all
-    @Published var editingAccount: Account?
+    @Published var editingAccount: Account? {
+        didSet { if editingAccount != nil, oldValue == nil { dialogsInSettings = settingsWindow.isKey } }
+    }
+    /// The account editor and the delete question open over the window they were asked from.
+    @Published private(set) var dialogsInSettings = false
+    @Published var showingDownloads = false
     /// Inside the scheduled quiet hours right now.
     @Published private(set) var quietNow = false
     @Published private(set) var locked = false
     @Published private(set) var appActive = true
     @Published var settingsSection = SettingsSection.general
-    @Published var pendingDelete: Account?
+    @Published var pendingDelete: Account? {
+        didSet { if pendingDelete != nil, oldValue == nil { dialogsInSettings = settingsWindow.isKey } }
+    }
 
     let stack = WebStackHostView()
     let paths = AppPaths()
@@ -75,6 +83,7 @@ final class AppModel: ObservableObject {
     let log: DiagnosticsLog
     let inbox: InboxStore
     weak var window: NSWindow?
+    private(set) lazy var settingsWindow = SettingsWindowController(model: self)
 
     private var sessions: [UUID: WebSession] = [:]
     private var sleepTimer: Timer?
@@ -90,6 +99,8 @@ final class AppModel: ObservableObject {
     private let launchedAt = Date()
     private var awakeAtLastQuit: [UUID] = []
     private var lastCacheTrim = Date.distantPast
+    /// Custom pages whose own icon was already looked for in this run.
+    private var pageIconTried = Set<UUID>()
 
     private struct SleepCheckRun {
         let id: UUID
@@ -259,6 +270,7 @@ final class AppModel: ObservableObject {
         }
         inbox.delete(account: id)
         notifier.removeAll(accountID: id)
+        AccountIcons.remove(id)
         ProxyKeychain.setPassword(nil, for: id)
         saveProfile()
         refreshInbox()
@@ -639,6 +651,7 @@ final class AppModel: ObservableObject {
         if source.proxy != nil, let password = ProxyKeychain.password(for: source.id) {
             ProxyKeychain.setPassword(password, for: copy.id)
         }
+        AccountIcons.copy(from: source.id, to: copy.id)
         let names = Set(accounts.map(\.name))
         var number = 2
         while names.contains("\(source.name) \(number)") { number += 1 }
@@ -650,6 +663,129 @@ final class AppModel: ObservableObject {
     }
 
     func session(for id: UUID) -> WebSession? { sessions[id] }
+
+    /// `-debugSnapshot <folder>`: a PNG and page state of every awake account, for QA without clicking.
+    func debugSnapshot(to folder: URL) async {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var report: [[String: Any]] = []
+        for account in accounts {
+            guard let session = sessions[account.id] else {
+                report.append(["name": account.name, "awake": false])
+                continue
+            }
+            let webView = session.webView
+            let file = folder.appendingPathComponent("\(account.id.uuidString.prefix(8)).png")
+            let configuration = WKSnapshotConfiguration()
+            configuration.afterScreenUpdates = false
+            if let image = try? await webView.takeSnapshot(configuration: configuration),
+               let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                try? png.write(to: file)
+            }
+            let state = try? await webView.evaluateJavaScript(
+                "JSON.stringify({host: location.host, path: location.pathname, title: document.title, ready: document.readyState, hidden: document.hidden, width: innerWidth})",
+                in: nil, contentWorld: .defaultClient
+            )
+            report.append([
+                "name": account.name, "service": account.serviceID, "awake": true, "file": file.lastPathComponent,
+                "unread": unread[account.id] ?? -1, "page": state as? String ?? "", "loading": loading.contains(account.id),
+            ])
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: folder.appendingPathComponent("report.json"))
+        }
+    }
+
+    // MARK: Account icons
+
+    /// A custom page gets its own icon instead of a letter, once, the first time it loads.
+    func pageFinishedLoading(_ id: UUID) {
+        guard let account = account(id), account.service.isCustom, account.iconStyle == .service,
+              !account.pageIconFetched, !pageIconTried.contains(id), let session = sessions[id],
+              let url = session.webView.url, WebSession.isWebScheme(url)
+        else { return }
+        pageIconTried.insert(id)
+        Task {
+            // Many pages add their icon links after the first render.
+            try? await Task.sleep(for: .seconds(2))
+            guard let current = sessions[id],
+                  let png = await AccountIcons.fetchPageIcon(from: current.webView, allowNetwork: account.proxy == nil, minimumSide: 32)
+            else {
+                log.write("account.icon.notFound", ["account": id.uuidString])
+                return
+            }
+            guard let latest = self.account(id), latest.iconStyle == .service, !latest.pageIconFetched,
+                  AccountIcons.save(png, for: id) else { return }
+            update(id) {
+                $0.iconStyle = .image
+                $0.iconRevision += 1
+                $0.pageIconFetched = true
+            }
+            log.write("account.icon.fetched", ["account": id.uuidString])
+        }
+    }
+
+    /// The open page's own icon as a PNG, for the account editor.
+    func currentPageIcon(_ id: UUID) async -> Data? {
+        guard let session = sessions[id], let account = account(id) else { return nil }
+        return await AccountIcons.fetchPageIcon(from: session.webView, allowNetwork: account.proxy == nil, minimumSide: 0)
+    }
+
+    /// Saves (or with nil removes) the picture and switches the account to it.
+    func setIcon(_ id: UUID, style: AccountIconStyle, text: String, picture: Data?) {
+        if let picture, !AccountIcons.save(picture, for: id) { NSSound.beep(); return }
+        update(id) {
+            $0.iconStyle = style == .image && picture == nil && !AccountIcons.exists(id) ? .service : style
+            $0.iconText = AccountIcons.clean(text)
+            if picture != nil { $0.iconRevision += 1 }
+            // A choice made by hand is never replaced by the automatic page icon.
+            $0.pageIconFetched = true
+        }
+        if style != .image { AccountIcons.remove(id) }
+    }
+
+    // MARK: Settings window & downloads
+
+    func showSettings(_ section: SettingsSection? = nil) {
+        guard !locked else { NSSound.beep(); return }
+        if let section { settingsSection = section }
+        showingPalette = false
+        settingsWindow.show()
+    }
+
+    func openDownloadsFolder() {
+        let folder = settings.downloadsURL
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+
+    func chooseDownloadFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = settings.downloadsURL
+        panel.prompt = "Chọn"
+        panel.message = "Tệp tải về từ mọi tài khoản sẽ được lưu vào thư mục này."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        settings.downloadFolder = url.standardizedFileURL == AppSettings.systemDownloads.standardizedFileURL ? nil : url.path
+    }
+
+    func downloadStarted() {
+        // Like a browser's download bubble: shows what is being saved, without taking focus.
+        if let window, window.isVisible, !window.isMiniaturized, !locked { showingDownloads = true }
+    }
+
+    /// Navigates every page away before quitting, so services that allow one open tab (Zalo,
+    /// WhatsApp) see this one close instead of finding it still "open" next time. Returns false
+    /// when there is nothing to wait for.
+    func unloadPagesBeforeQuit(_ done: @escaping () -> Void) -> Bool {
+        guard !sessions.isEmpty else { return false }
+        saveProfile()
+        for session in sessions.values { session.unloadForQuit() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { done() }
+        return true
+    }
 
     func toggleSidebar() {
         sidebarVisibility = .all
@@ -779,6 +915,7 @@ final class AppModel: ObservableObject {
             "titleLength": title.count, "bodyLength": body.count, "picture": picture != nil,
         ])
         guard !viewing, !muted else { return }
+        if settings.bounceDock, !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         let reveal = settings.notificationPreview && !locked && !account.hidePreview
         let wantsSound = settings.playSound && !silent && account.sound != NotificationSounds.none
         let systemSound = account.sound == NotificationSounds.standard
@@ -847,7 +984,10 @@ final class AppModel: ObservableObject {
         if value {
             showingPalette = false
             showingAddAccount = false
+            showingDownloads = false
             editingAccount = nil
+            pendingDelete = nil
+            settingsWindow.close()
             window?.makeFirstResponder(nil)
         } else {
             lastInteraction = Date()

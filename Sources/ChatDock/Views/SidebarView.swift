@@ -68,8 +68,8 @@ struct SidebarView: View {
                 if model.settings.lockEnabled {
                     SidebarToolButton(symbol: "lock", help: "Khoá ngay (⌃⌘L)", active: false, badge: 0) { model.lock() }
                 }
-                SidebarToolButton(symbol: "gearshape", help: "Cài đặt (⌘,)", active: model.panel == .settings, badge: 0) {
-                    model.panel = model.panel == .settings ? .web : .settings
+                SidebarToolButton(symbol: "gearshape", help: "Cài đặt (⌘,)", active: false, badge: 0) {
+                    model.showSettings()
                 }
             }
             Group {
@@ -111,10 +111,7 @@ private struct WorkspaceSwitcher: View {
                 }
             }
             Divider()
-            Button("Quản lý nhóm…") {
-                model.settingsSection = .accounts
-                model.panel = .settings
-            }
+            Button("Quản lý nhóm…") { model.showSettings(.accounts) }
         } label: {
             let icon = Image(systemName: current?.symbol ?? "square.stack")
                 .font(.system(size: 15, weight: .medium))

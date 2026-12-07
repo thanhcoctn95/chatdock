@@ -33,14 +33,14 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             return
         }
         let item = self.item ?? makeItem()
-        let total = model.totalUnread
+        let total = model.settings.menuBarCount ? model.totalUnread : 0
         let symbol = model.locked ? "lock.fill" : model.isQuiet ? "moon.fill" : "bubble.left.and.bubble.right.fill"
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "ChatDock")
         image?.isTemplate = true
         item.button?.image = image
         item.button?.imagePosition = total > 0 ? .imageLeading : .imageOnly
         item.button?.title = total > 0 ? (total > 999 ? " 999+" : " \(total)") : ""
-        item.button?.toolTip = total > 0 ? "ChatDock: \(total) tin chưa đọc" : "ChatDock"
+        item.button?.toolTip = model.totalUnread > 0 ? "ChatDock: \(model.totalUnread) tin chưa đọc" : "ChatDock"
     }
 
     private func makeItem() -> NSStatusItem {

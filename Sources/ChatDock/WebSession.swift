@@ -173,6 +173,12 @@ final class WebSession: NSObject {
     }
 
     func load(_ url: URL) { webView.load(URLRequest(url: url)) }
+
+    /// Leaving the page runs its unload handlers, which is how a site learns the tab closed.
+    func unloadForQuit() {
+        for popup in popups { popup.close() }
+        webView.load(URLRequest(url: URL(string: "about:blank")!))
+    }
     func reload() { webView.reload() }
     func setZoom(_ zoom: Double) { webView.pageZoom = zoom }
 
@@ -212,6 +218,12 @@ final class WebSession: NSObject {
             activeState = nil
             model?.refreshActivity(of: self)
         case "notify":
+            // Which option names the page filled in (never their values): tells apart a page that
+            // sends no text from one that hides it somewhere the shim does not read.
+            model?.log.write("notify.shape", [
+                "account": accountID.uuidString, "fields": body["fields"] as? String ?? "",
+                "bodyType": body["bodyType"] as? String ?? "",
+            ])
             model?.handleNotification(
                 accountID: accountID,
                 notificationID: body["id"] as? String ?? UUID().uuidString,
@@ -283,8 +295,43 @@ final class WebSession: NSObject {
         AppModel.shared.openExternally(unwrapRedirect(url) ?? url)
     }
 
+    /// File types a chat attachment link is downloaded as, rather than opened in the browser.
+    /// Pictures and plain web pages are left out: those are meant to be looked at.
+    nonisolated static let downloadExtensions: Set<String> = [
+        "pdf", "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "csv", "rtf", "odt", "ods", "odp",
+        "pages", "numbers", "key", "epub", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz",
+        "dmg", "pkg", "iso", "apk", "ipa", "exe", "msi", "mp3", "m4a", "wav", "aac", "flac", "ogg",
+        "mp4", "mov", "m4v", "avi", "mkv", "webm", "psd", "ai", "sketch", "fig", "heic", "raw", "svg", "eps",
+    ]
+
+    /// A link to a file rather than a page: a known file extension, or a query asking for a download.
+    nonisolated static func looksLikeFile(_ url: URL) -> Bool {
+        guard isWebScheme(url) else { return false }
+        if downloadExtensions.contains(url.pathExtension.lowercased()) { return true }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return items.contains { item in
+            let name = item.name.lowercased()
+            let value = (item.value ?? "").lowercased()
+            return (name == "dl" && value == "1") || (name == "download" && ["1", "true", ""].contains(value))
+                || (name == "response-content-disposition" && value.hasPrefix("attachment"))
+        }
+    }
+
+    /// `sourceFrame` is imported as non-optional but WebKit sometimes leaves it nil; reading it
+    /// through KVC avoids the crash. Unknown counts as not the page itself.
+    static func cameFromMainFrame(_ action: WKNavigationAction) -> Bool {
+        (action.value(forKey: "sourceFrame") as? WKFrameInfo)?.isMainFrame ?? false
+    }
+
+    /// Starts a download in this account (its cookies, its proxy) and lists it under Downloads.
+    fileprivate func startDownload(_ url: URL, untrusted: Bool) {
+        webView.startDownload(using: URLRequest(url: url)) { [weak self] download in
+            self?.adopt(download, untrusted: untrusted)
+        }
+    }
+
     nonisolated static func uniqueDownloadURL(for filename: String, in folder: URL? = nil) -> URL {
-        let folder = folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let folder = folder ?? AppSettings.systemDownloads
         let clean = filename
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
@@ -328,7 +375,12 @@ extension WebSession: WKNavigationDelegate {
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         if mainFrame, clicked, !ServiceCatalog.isSignInPage(url),
            Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
-            Self.openExternally(url)
+            let target = Self.unwrapRedirect(url) ?? url
+            if Self.looksLikeFile(target) {
+                startDownload(target, untrusted: false)
+            } else {
+                Self.openExternally(target)
+            }
             return .cancel
         }
         return .allow
@@ -358,6 +410,7 @@ extension WebSession: WKNavigationDelegate {
         model?.setLoading(accountID: accountID, false)
         activeState = nil
         model?.refreshActivity(of: self)
+        model?.pageFinishedLoading(accountID)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -392,9 +445,19 @@ extension WebSession: WKUIDelegate {
     ) -> WKWebView? {
         if let url = navigationAction.request.url {
             if Self.isBlockedScheme(url) { return nil }
+            let fromPage = Self.cameFromMainFrame(navigationAction)
+            if navigationAction.shouldPerformDownload, Self.isWebScheme(url) || url.scheme?.lowercased() == "blob" {
+                startDownload(url, untrusted: !fromPage)
+                return nil
+            }
             if Self.isWebScheme(url) {
                 if !ServiceCatalog.isSignInPage(url), Self.unwrapRedirect(url) != nil || !url.belongs(to: allowedDomains) {
-                    Self.openExternally(url)
+                    let target = Self.unwrapRedirect(url) ?? url
+                    if Self.looksLikeFile(target) {
+                        startDownload(target, untrusted: !fromPage)
+                    } else {
+                        Self.openExternally(target)
+                    }
                     return nil
                 }
             } else if !Self.isInternalScheme(url), !url.absoluteString.isEmpty {
@@ -478,15 +541,18 @@ extension WebSession: WKDownloadDelegate {
         let untrusted = untrustedDownloads.contains(ObjectIdentifier(download))
         let ask = untrusted || (model?.settings.askDownloadLocation ?? false)
         let item = activeDownloads[ObjectIdentifier(download)]
+        let folder = model?.settings.downloadsURL ?? AppSettings.systemDownloads
         guard ask else {
             model?.log.write("download.started", ["account": accountID.uuidString])
-            let url = Self.uniqueDownloadURL(for: suggestedFilename)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = Self.uniqueDownloadURL(for: suggestedFilename, in: folder)
             item?.begin(at: url)
+            model?.downloadStarted()
             return url
         }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = Self.uniqueDownloadURL(for: suggestedFilename).lastPathComponent
-        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        panel.nameFieldStringValue = Self.uniqueDownloadURL(for: suggestedFilename, in: folder).lastPathComponent
+        panel.directoryURL = folder
         if untrusted {
             panel.message = "Một khung nhúng trong trang muốn tải tệp này về. Chỉ lưu nếu bạn tin nguồn này."
         }
@@ -499,6 +565,7 @@ extension WebSession: WKDownloadDelegate {
         if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
         model?.log.write("download.started", ["account": accountID.uuidString, "asked": true])
         item?.begin(at: url)
+        model?.downloadStarted()
         return url
     }
 
@@ -571,7 +638,12 @@ final class PopupWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationD
         }
         if WebSession.unwrapRedirect(url) != nil
             || (!shown && !url.belongs(to: domains) && !ServiceCatalog.isSignInPage(url)) {
-            WebSession.openExternally(url)
+            let target = WebSession.unwrapRedirect(url) ?? url
+            if WebSession.looksLikeFile(target), let owner {
+                owner.startDownload(target, untrusted: !WebSession.cameFromMainFrame(navigationAction))
+            } else {
+                WebSession.openExternally(target)
+            }
             if !shown { close() }
             return .cancel
         }

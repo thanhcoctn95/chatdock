@@ -109,6 +109,10 @@ final class MaintenanceTests: XCTestCase {
         custom.homeURL = "https://evil.test/"
         custom.sound = "../../x"
         custom.proxy = ProxySettings(host: "", port: 0)
+        custom.iconStyle = .image
+        custom.iconText = "  abc  "
+        custom.iconRevision = 3
+        custom.pageIconFetched = true
         let ghostWorkspace = UUID()
         custom.workspaceID = ghostWorkspace
         let reserved = Account(serviceID: "telegram", name: "T")
@@ -125,6 +129,10 @@ final class MaintenanceTests: XCTestCase {
         XCTAssertEqual(cleaned.sound, NotificationSounds.standard)
         XCTAssertNil(cleaned.proxy)
         XCTAssertNil(cleaned.workspaceID, "unknown workspace is dropped")
+        XCTAssertEqual(cleaned.iconStyle, .service, "pictures are not part of a backup")
+        XCTAssertEqual(cleaned.iconText, "ab")
+        XCTAssertFalse(cleaned.pageIconFetched, "a custom page fetches its icon again after import")
+        XCTAssertEqual(cleaned.iconRevision, 0)
         XCTAssertNotEqual(plan.accounts[2].id, reserved.id, "an id whose old data may remain gets a new one")
     }
 

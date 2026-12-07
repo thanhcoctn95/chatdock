@@ -39,7 +39,7 @@ struct MainToolbar: ToolbarContent {
             }
             .help("Bảng lệnh: chuyển tài khoản, chạy lệnh (⌘K)")
 
-            DownloadsButton(center: model.downloads)
+            DownloadsButton(center: model.downloads, open: $model.showingDownloads)
 
             Button {
                 model.reloadSelected()
@@ -65,9 +65,6 @@ private struct ToolbarTitle: View {
             case .inbox:
                 Image(systemName: "tray.full")
                 Text("Hộp thư thông báo").font(.headline)
-            case .settings:
-                Image(systemName: "gearshape")
-                Text("Cài đặt").font(.headline)
             case .web:
                 if let account = model.selectedAccount {
                     AccountTile(account: account, size: 20)
@@ -168,7 +165,7 @@ struct WorkspaceMenu: View {
 
 private struct DownloadsButton: View {
     @ObservedObject var center: DownloadCenter
-    @State private var open = false
+    @Binding var open: Bool
 
     var body: some View {
         Button {
@@ -182,6 +179,17 @@ private struct DownloadsButton: View {
                         .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .frame(width: 20, height: 20)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if center.activeCount > 1 {
+                    Text("\(center.activeCount)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3)
+                        .frame(minWidth: 13, minHeight: 13)
+                        .background(Capsule().fill(Color.accentColor))
+                        .offset(x: 7, y: -5)
                 }
             }
         }
@@ -201,19 +209,24 @@ private struct DownloadsPanel: View {
             HStack {
                 Text("Tải xuống").font(.headline)
                 Spacer()
-                Button("Mở thư mục") {
-                    NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
-                }
+                Button("Mở thư mục") { model.openDownloadsFolder() }
+                    .help(model.settings.downloadsURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                 Button("Xoá danh sách") { center.clearFinished() }
                     .disabled(center.items.allSatisfy(\.isActive))
             }
             .padding(12)
             Divider()
             if center.items.isEmpty {
-                Text("Chưa có tệp nào được tải trong lần mở app này.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(28)
+                VStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle").font(.system(size: 26)).foregroundStyle(.tertiary)
+                    Text("Chưa có tệp nào được tải trong lần mở app này.")
+                    Text("Tệp tải từ mọi tài khoản sẽ hiện ở đây và lưu vào \(folderName).")
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(24)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -227,6 +240,10 @@ private struct DownloadsPanel: View {
             }
         }
         .frame(width: 380)
+    }
+
+    private var folderName: String {
+        model.settings.downloadFolder == nil ? "thư mục Tải về" : "“\(model.settings.downloadsURL.lastPathComponent)”"
     }
 }
 
@@ -325,7 +342,7 @@ struct CommandPalette: View {
             id: "dnd", title: model.settings.doNotDisturb ? "Tắt Không làm phiền" : "Bật Không làm phiền",
             shortcut: "⇧⌘D", symbol: "moon"
         ) { model.settings.doNotDisturb.toggle() })
-        list.append(Command(id: "settings", title: "Cài đặt", shortcut: "⌘,", symbol: "gearshape") { model.panel = .settings })
+        list.append(Command(id: "settings", title: "Cài đặt", shortcut: "⌘,", symbol: "gearshape") { model.showSettings() })
         if model.totalUnread > 0 {
             list.insert(Command(id: "next-unread", title: "Tin chưa đọc tiếp theo", shortcut: "⌘J", symbol: "envelope.badge") {
                 model.selectNextUnread()
@@ -336,8 +353,7 @@ struct CommandPalette: View {
         }
         for section in SettingsSection.allCases {
             list.append(Command(id: "settings-\(section.rawValue)", title: "Cài đặt › \(section.title)", symbol: section.symbol) {
-                model.settingsSection = section
-                model.panel = .settings
+                model.showSettings(section)
             })
         }
         if let account = model.selectedAccount {
@@ -353,9 +369,8 @@ struct CommandPalette: View {
             list.append(Command(id: "duplicate", title: "Nhân bản \(name)", symbol: "plus.square.on.square") { model.duplicate(account.id) })
             list.append(Command(id: "edit", title: "Cài đặt tài khoản \(name)…", shortcut: "⌥⌘E", symbol: "slider.horizontal.3") { model.editingAccount = account })
         }
-        list.append(Command(id: "downloads", title: "Mở thư mục Tải về", symbol: "folder") {
-            NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
-        })
+        list.append(Command(id: "downloads", title: "Tải xuống", symbol: "arrow.down.circle") { model.showingDownloads = true })
+        list.append(Command(id: "downloads-folder", title: "Mở thư mục lưu tệp tải về", symbol: "folder") { model.openDownloadsFolder() })
         let needle = InboxStore.fold(query.trimmingCharacters(in: .whitespaces))
         guard !needle.isEmpty else { return list }
         return list.filter { command in

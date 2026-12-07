@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general, accounts, storage, notifications, focus, shortcuts, privacy, lock, license, about
@@ -40,20 +41,23 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView {
             List(selection: Binding(get: { model.settingsSection }, set: { if let value = $0 { model.settingsSection = value } })) {
                 ForEach(SettingsSection.allCases) { section in
                     Label(section.title, systemImage: section.symbol).tag(section)
                 }
             }
             .listStyle(.sidebar)
-            .frame(width: 220)
-
-            Divider()
-
-            VStack(spacing: 0) {
-                PanelHeader(title: model.settingsSection.title) { EmptyView() }
-                ScrollView {
+            .navigationSplitViewColumnWidth(min: 210, ideal: 210, max: 210)
+            .toolbar(removing: .sidebarToggle)
+        } detail: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(model.settingsSection.title)
+                        .font(.system(size: 26, weight: .bold))
+                        .padding(.horizontal, 30)
+                        .padding(.top, 6)
+                        .padding(.bottom, 2)
                     Group {
                         switch model.settingsSection {
                         case .general: GeneralSettings()
@@ -69,14 +73,33 @@ struct SettingsView: View {
                         }
                     }
                     .scrollContentBackground(.hidden)
-                    .frame(maxWidth: 640)
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 24)
                 }
+                .frame(maxWidth: 700, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 24)
             }
+            .id(model.settingsSection)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 720, minHeight: 480)
+        .sheet(item: Binding(
+            get: { model.dialogsInSettings ? model.editingAccount : nil },
+            set: { model.editingAccount = $0 }
+        )) { account in
+            AccountEditView(account: account).environmentObject(model)
+        }
+        .alert(
+            "Xoá tài khoản?",
+            isPresented: Binding(
+                get: { model.dialogsInSettings && model.pendingDelete != nil },
+                set: { if !$0 { model.pendingDelete = nil } }
+            ),
+            presenting: model.pendingDelete
+        ) { account in
+            Button("Xoá", role: .destructive) { model.removeAccount(account.id) }
+            Button("Huỷ", role: .cancel) {}
+        } message: { account in
+            Text("“\(account.name)” cùng dữ liệu đăng nhập và lịch sử thông báo của tài khoản này sẽ bị xoá khỏi máy.")
+        }
     }
 }
 
@@ -104,7 +127,12 @@ private struct GeneralSettings: View {
                 Toggle("Hỏi trước khi thoát", isOn: $model.settings.confirmQuit)
             }
             Section("Hiển thị") {
-                Toggle("Biểu tượng trên thanh menu (kèm số tin chưa đọc)", isOn: $model.settings.menuBarIcon)
+                Picker("Giao diện ChatDock", selection: $model.settings.appAppearance) {
+                    ForEach(PageAppearance.allCases) { Text($0.label).tag($0) }
+                }
+                Toggle("Biểu tượng trên thanh menu", isOn: $model.settings.menuBarIcon)
+                Toggle("Số tin chưa đọc trên thanh menu", isOn: $model.settings.menuBarCount)
+                    .disabled(!model.settings.menuBarIcon)
                 Toggle("Hiện tổng số tin chưa đọc trên Dock", isOn: $model.settings.dockBadge)
                 Toggle("Thanh bên mở rộng (tên và trạng thái tài khoản)", isOn: $model.settings.sidebarExpanded)
             }
@@ -149,10 +177,17 @@ private struct GeneralSettings: View {
                         Text("\(chosen) (không tìm thấy)").tag(String?.some(chosen))
                     }
                 }
-                Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
-                Button("Mở thư mục Tải về") {
-                    NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
+                LabeledContent("Thư mục lưu tệp") {
+                    HStack(spacing: 8) {
+                        Text(model.settings.downloadFolder == nil ? "Tải về (mặc định)" : model.settings.downloadsURL.lastPathComponent)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button("Chọn…") { model.chooseDownloadFolder() }
+                    }
                 }
+                Toggle("Hỏi nơi lưu mỗi lần tải tệp", isOn: $model.settings.askDownloadLocation)
+                Button("Mở thư mục lưu tệp") { model.openDownloadsFolder() }
             }
             Section {
                 HStack {
@@ -489,14 +524,37 @@ private struct UsageBar: View {
 
 private struct NotificationSettings: View {
     @EnvironmentObject private var model: AppModel
+    @State private var permission: UNAuthorizationStatus?
 
     var body: some View {
         Form {
             Section("Thông báo hệ thống") {
+                LabeledContent("Quyền thông báo của macOS") {
+                    switch permission {
+                    case .authorized, .provisional, .ephemeral:
+                        Label("Đã bật", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .denied:
+                        Text("Đang tắt").foregroundStyle(.red)
+                    default:
+                        Text("Chưa hỏi").foregroundStyle(.secondary)
+                    }
+                }
+                if permission == .notDetermined {
+                    Button("Cho phép thông báo…") {
+                        Task { permission = await model.notifier.requestAuthorization() }
+                    }
+                }
+                if permission == .denied {
+                    Text("ChatDock không được phép hiện thông báo. Bấm nút dưới, tìm ChatDock và bật “Cho phép thông báo”.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("Hiện thông báo tin nhắn mới", isOn: $model.settings.notificationsEnabled)
                 Toggle("Phát âm thanh", isOn: $model.settings.playSound)
                     .disabled(!model.settings.notificationsEnabled)
                 Toggle("Hiện người gửi và nội dung tin nhắn", isOn: $model.settings.notificationPreview)
+                    .disabled(!model.settings.notificationsEnabled)
+                Toggle("Nhấp nháy biểu tượng Dock khi có tin mới", isOn: $model.settings.bounceDock)
                     .disabled(!model.settings.notificationsEnabled)
                 Button("Mở cài đặt Thông báo của macOS…") {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
@@ -534,6 +592,7 @@ private struct NotificationSettings: View {
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
+        .task { permission = await model.notifier.authorizationStatus() }
     }
 }
 

@@ -12,6 +12,20 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
+    /// nil when running unsigned (no bundle id): notifications are not available.
+    func authorizationStatus() async -> UNAuthorizationStatus? {
+        guard let center else { return nil }
+        return await center.notificationSettings().authorizationStatus
+    }
+
+    /// Asks macOS for the permission again (only the first time shows the system dialog).
+    @discardableResult
+    func requestAuthorization() async -> UNAuthorizationStatus? {
+        guard let center else { return nil }
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        return await authorizationStatus()
+    }
+
     func post(account: Account, notificationID: String, entryID: Int64, title: String, body: String, sound: Bool, picture: Data? = nil) {
         guard let center else { return }
         let content = UNMutableNotificationContent()

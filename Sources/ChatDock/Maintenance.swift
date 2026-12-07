@@ -204,6 +204,11 @@ struct SettingsBackup: Codable {
         if let proxy = clean.proxy, !proxy.isValid { clean.proxy = nil }
         let sounds = [NotificationSounds.standard, NotificationSounds.none] + NotificationSounds.system
         if !sounds.contains(clean.sound) { clean.sound = NotificationSounds.standard }
+        clean.iconText = AccountIcons.clean(clean.iconText)
+        // Pictures are not in the backup; a custom page fetches its own icon again.
+        if clean.iconStyle == .image { clean.iconStyle = .service }
+        clean.pageIconFetched = false
+        clean.iconRevision = 0
         return clean
     }
 }
@@ -261,6 +266,13 @@ struct VersionNote: Identifiable {
 enum VersionHistory {
     /// Newest first. The first entry must match CFBundleShortVersionString.
     static let all: [VersionNote] = [
+        VersionNote(version: "0.3.0", date: "07/12/2026", changes: [
+            "Cài đặt mở thành cửa sổ riêng (⌘,), không che trang đang xem.",
+            "Đổi biểu tượng từng tài khoản: logo dịch vụ, chữ hoặc emoji, ảnh tự chọn; trang tuỳ chỉnh tự lấy biểu tượng của trang.",
+            "Bấm liên kết tệp (tài liệu, nén, nhạc, phim…) tải thẳng trong app; danh sách Tải xuống tự hiện khi bắt đầu tải, chọn được thư mục lưu tệp.",
+            "Giao diện sáng/tối cho ChatDock, nhấp nháy Dock khi có tin mới, tuỳ chọn ẩn số tin trên thanh menu, trạng thái quyền thông báo trong Cài đặt.",
+            "Thoát app đóng hẳn các phiên đăng nhập để lần mở sau Zalo không báo đang mở ở tab khác.",
+        ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
             "Cài đặt chia mục, trang Lưu trữ, biểu tượng thanh menu, giờ yên lặng và khoá app.",
             "Nhóm làm việc, proxy HTTP/SOCKS5 và chế độ WebRTC riêng từng tài khoản, phím tắt toàn cục, tìm trong trang.",

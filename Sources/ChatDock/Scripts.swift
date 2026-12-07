@@ -101,7 +101,9 @@ enum Scripts {
           this.onshow = null;
           state.live.set(id, this);
           if (state.live.size > 300) state.live.delete(state.live.keys().next().value);
-          const message = { type: 'notify', id, title: this.title, body: this.body, tag: this.tag, silent: this.silent };
+          const fields = Object.keys(opts).filter((key) => opts[key] != null && opts[key] !== '').sort().join(',');
+          const message = { type: 'notify', id, title: this.title, body: this.body, tag: this.tag, silent: this.silent, fields,
+                            bodyType: typeof opts.body };
           iconData(this.icon).then((icon) => post(Object.assign(message, { icon })));
           setTimeout(() => this.__fire('show'), 0);
         }

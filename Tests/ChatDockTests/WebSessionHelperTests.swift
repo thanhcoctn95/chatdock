@@ -34,6 +34,17 @@ final class WebSessionHelperTests: XCTestCase {
         XCTAssertNil(WebSession.unwrapRedirect(URL(string: "https://www.facebook.com/l.php?u=https%3A%2F%2Fa.b")!))
     }
 
+    func testLooksLikeFile() {
+        XCTAssertTrue(WebSession.looksLikeFile(URL(string: "https://cdn.example.com/a/bao-cao.PDF")!))
+        XCTAssertTrue(WebSession.looksLikeFile(URL(string: "https://example.com/get?id=3&dl=1")!))
+        XCTAssertTrue(WebSession.looksLikeFile(URL(string: "https://example.com/get?download=true")!))
+        XCTAssertTrue(WebSession.looksLikeFile(URL(string: "https://example.com/x?response-content-disposition=attachment%3B%20f")!))
+        XCTAssertFalse(WebSession.looksLikeFile(URL(string: "https://example.com/chat/photo.jpg")!), "pictures open, not download")
+        XCTAssertFalse(WebSession.looksLikeFile(URL(string: "https://example.com/page.html")!))
+        XCTAssertFalse(WebSession.looksLikeFile(URL(string: "https://example.com/download")!))
+        XCTAssertFalse(WebSession.looksLikeFile(URL(string: "zalo://file.pdf")!))
+    }
+
     func testDownloadNamesAreSanitizedAndUnique() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chatdock-dl-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

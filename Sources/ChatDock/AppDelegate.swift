@@ -70,18 +70,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openPanelFromLaunchArgument()
     }
 
-    /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette|edit-account|find|toggle-sidebar`
+    /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette|edit-account|find|toggle-sidebar|downloads`
     /// (find also takes `-debugFind <text>`) for screenshots and QA.
     private func openPanelFromLaunchArgument() {
+        if let folder = UserDefaults.standard.string(forKey: "debugSnapshot"), !folder.isEmpty {
+            let delay = max(UserDefaults.standard.double(forKey: "debugSnapshotDelay"), 5)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [model] in
+                Task { await model.debugSnapshot(to: URL(fileURLWithPath: folder, isDirectory: true)) }
+            }
+        }
         let value = UserDefaults.standard.string(forKey: "debugOpen") ?? ""
         if value.hasPrefix("settings:"), let section = SettingsSection(rawValue: String(value.dropFirst(9))) {
-            model.settingsSection = section
-            model.panel = .settings
+            model.showSettings(section)
             return
         }
         switch value {
         case "add-service": model.showingAddAccount = true
-        case "settings": model.panel = .settings
+        case "settings": model.showSettings()
+        case "downloads":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [model] in model.showingDownloads = true }
         case "inbox": model.panel = .inbox
         case "palette": model.showingPalette = true
         case "edit-account": model.editingAccount = model.selectedAccount
@@ -105,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.settings.confirmQuit, !confirmedQuit else { return .terminateNow }
+        guard model.settings.confirmQuit, !confirmedQuit else { return unloadThenTerminate() }
         let alert = NSAlert()
         alert.messageText = "Thoát ChatDock?"
         alert.informativeText = "Sau khi thoát, bạn sẽ không nhận được thông báo tin nhắn mới."
@@ -116,7 +123,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate()
         let quit = alert.runModal() == .alertFirstButtonReturn
         if quit, alert.suppressionButton?.state == .on { model.settings.confirmQuit = false }
-        return quit ? .terminateNow : .terminateCancel
+        return quit ? unloadThenTerminate() : .terminateCancel
+    }
+
+    private func unloadThenTerminate() -> NSApplication.TerminateReply {
+        model.unloadPagesBeforeQuit { NSApp.reply(toApplicationShouldTerminate: true) } ? .terminateLater : .terminateNow
     }
 
     /// Logging out or restarting the Mac must not be blocked by the quit question.
@@ -148,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate()
     }
 
-    @objc func showSettings(_ sender: Any?) { model.showMainWindow(); model.panel = .settings }
+    @objc func showSettings(_ sender: Any?) { model.showSettings() }
     @objc func toggleInbox(_ sender: Any?) { model.showMainWindow(); model.panel = model.panel == .inbox ? .web : .inbox }
     @objc func addAccount(_ sender: Any?) { model.showMainWindow(); model.showingAddAccount = true }
     @objc func editAccount(_ sender: Any?) { model.editingAccount = model.selectedAccount }
@@ -172,9 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if model.settings.lockEnabled {
             model.lock()
         } else {
-            model.showMainWindow()
-            model.panel = .settings
-            model.settingsSection = .lock
+            model.showSettings(.lock)
         }
     }
     @objc func toggleChatDockSidebar(_ sender: Any?) { model.toggleSidebar() }

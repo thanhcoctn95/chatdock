@@ -351,6 +351,25 @@ enum AccountColor: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum AccountIconStyle: String, Codable, CaseIterable, Identifiable {
+    /// The service logo, or the first letter of the name for a custom page.
+    case service
+    /// One or two letters or an emoji on the account colour.
+    case text
+    /// A picture chosen by the user or taken from the page's own icon.
+    case image
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .service: "Logo dịch vụ"
+        case .text: "Chữ hoặc emoji"
+        case .image: "Ảnh"
+        }
+    }
+}
+
 enum PageAppearance: String, Codable, CaseIterable, Identifiable {
     case system, light, dark
 
@@ -430,6 +449,12 @@ struct Account: Codable, Identifiable, Hashable {
     var blurContent = false
     /// Lets this account opt out while tracker blocking is on in Settings.
     var blockTrackers = true
+    var iconStyle: AccountIconStyle = .service
+    var iconText = ""
+    /// Bumped whenever the picture file changes, so views reload it.
+    var iconRevision = 0
+    /// The page's own icon was looked up once; later the user's choice is left alone.
+    var pageIconFetched = false
 
     init(
         id: UUID = UUID(), serviceID: String, name: String, customURL: String? = nil,
@@ -474,6 +499,10 @@ struct Account: Codable, Identifiable, Hashable {
         hidePreview = try c.decodeIfPresent(Bool.self, forKey: .hidePreview) ?? false
         blurContent = try c.decodeIfPresent(Bool.self, forKey: .blurContent) ?? false
         blockTrackers = try c.decodeIfPresent(Bool.self, forKey: .blockTrackers) ?? true
+        iconStyle = try c.decodeIfPresent(AccountIconStyle.self, forKey: .iconStyle) ?? .service
+        iconText = try c.decodeIfPresent(String.self, forKey: .iconText) ?? ""
+        iconRevision = try c.decodeIfPresent(Int.self, forKey: .iconRevision) ?? 0
+        pageIconFetched = try c.decodeIfPresent(Bool.self, forKey: .pageIconFetched) ?? false
     }
 
     /// Inverting a page that already has a dark theme would make it light again, so an
@@ -571,8 +600,26 @@ struct AppSettings: Codable, Equatable {
     var browserBundleID: String?
     /// Wide sidebar with names and a status line; off = narrow, icons with short names.
     var sidebarExpanded = false
+    var menuBarCount = true
+    /// Light or dark for ChatDock's own windows.
+    var appAppearance: PageAppearance = .system
+    /// Folder for downloads; nil = the user's Downloads folder.
+    var downloadFolder: String?
+    /// Bounces the Dock icon once when a message arrives while another app is in front.
+    var bounceDock = true
 
     init() {}
+
+    static var systemDownloads: URL { FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0] }
+
+    /// A chosen folder that was deleted or is on an unplugged disk falls back to Downloads.
+    var downloadsURL: URL {
+        var isFolder: ObjCBool = false
+        if let downloadFolder, FileManager.default.fileExists(atPath: downloadFolder, isDirectory: &isFolder), isFolder.boolValue {
+            return URL(fileURLWithPath: downloadFolder, isDirectory: true)
+        }
+        return Self.systemDownloads
+    }
 
     /// Whether `date` falls in the quiet window. A window that crosses midnight belongs to the
     /// day it starts on; equal start and end means the whole day.
@@ -622,6 +669,10 @@ struct AppSettings: Codable, Equatable {
         cacheLimitMB = try c.decodeIfPresent(Int.self, forKey: .cacheLimitMB) ?? 0
         browserBundleID = try c.decodeIfPresent(String.self, forKey: .browserBundleID)
         sidebarExpanded = try c.decodeIfPresent(Bool.self, forKey: .sidebarExpanded) ?? false
+        menuBarCount = try c.decodeIfPresent(Bool.self, forKey: .menuBarCount) ?? true
+        appAppearance = try c.decodeIfPresent(PageAppearance.self, forKey: .appAppearance) ?? .system
+        downloadFolder = try c.decodeIfPresent(String.self, forKey: .downloadFolder)
+        bounceDock = try c.decodeIfPresent(Bool.self, forKey: .bounceDock) ?? true
     }
 
     /// Settings taken from a backup, except those that belong to this Mac: app lock, shortcuts,
@@ -641,6 +692,7 @@ struct AppSettings: Codable, Equatable {
         result.showSenderPictures = showSenderPictures
         result.browserBundleID = browserBundleID
         result.cacheLimitMB = cacheLimitMB
+        result.downloadFolder = downloadFolder
         return result
     }
 
