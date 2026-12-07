@@ -53,8 +53,8 @@ struct SidebarView: View {
             }
             .padding(.vertical, 10)
         }
-        .frame(width: 76)
-        .background(.bar)
+        .frame(maxWidth: .infinity)
+        .toolbar(removing: .sidebarToggle)
     }
 }
 
@@ -124,12 +124,6 @@ private struct SidebarAccountButton: View {
     @ViewBuilder
     private func menu(asleep: Bool) -> some View {
         Button("Mở") { model.select(account.id) }
-        Button("Tải lại") { model.reload(account.id) }
-        if asleep {
-            Button("Đánh thức") { model.wake(account.id) }
-        } else {
-            Button("Cho ngủ ngay") { model.requestSleep(account.id) }
-        }
         Divider()
         Toggle("Thông báo", isOn: Binding(
             get: { account.notificationsEnabled },
@@ -139,14 +133,13 @@ private struct SidebarAccountButton: View {
             get: { account.showBadge },
             set: { value in model.update(account.id) { $0.showBadge = value } }
         ))
-        Button("Cài đặt tài khoản…") { model.editingAccount = account }
         Divider()
         Button("Di chuyển lên") { model.move(account.id, by: -1) }
             .disabled(index == 0)
         Button("Di chuyển xuống") { model.move(account.id, by: 1) }
             .disabled(index == model.accounts.count - 1)
         Divider()
-        Button("Xoá tài khoản…", role: .destructive) { model.pendingDelete = account }
+        AccountActionItems(model: model, account: account)
     }
 }
 

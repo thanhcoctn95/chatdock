@@ -8,6 +8,9 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 ## Tính năng
 
 - Thanh bên trái: tài khoản kèm số tin chưa đọc, ⌘1…⌘9 để chuyển, chuột phải để có thêm tuỳ chọn.
+  Ẩn/hiện bằng ⌃⌘S.
+- Thanh trên cùng: tên tài khoản, bảng lệnh (⌘K), tải xuống (tiến độ, mở/hiện tệp), tải lại và menu
+  "…" (Cho ngủ, Về trang chủ, Đặt trang này làm trang chủ, Nhân bản, Cài đặt, Xoá).
 - Thông báo macOS cho tin nhắn mới. Bấm vào thông báo sẽ mở đúng tài khoản và cuộc trò chuyện.
 - Hộp thư thông báo (⇧⌘I): lịch sử lưu trong SQLite, tìm kiếm không cần gõ dấu.
 - Tổng số tin chưa đọc hiện trên Dock. Có chế độ Không làm phiền (⇧⌘D).

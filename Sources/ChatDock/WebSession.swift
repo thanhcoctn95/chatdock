@@ -24,7 +24,7 @@ final class WebSession: NSObject {
     private weak var model: AppModel?
     private var activeState: Bool?
     private var popups: [PopupWindow] = []
-    private var activeDownloads = Set<ObjectIdentifier>()
+    private var activeDownloads: [ObjectIdentifier: DownloadItem] = [:]
     /// Downloads started by a sub-frame (ads, embeds) rather than the service itself; always confirmed.
     private var untrustedDownloads = Set<ObjectIdentifier>()
 
@@ -168,13 +168,15 @@ final class WebSession: NSObject {
 
     fileprivate func adopt(_ download: WKDownload, untrusted: Bool) {
         download.delegate = self
-        activeDownloads.insert(ObjectIdentifier(download))
-        if untrusted { untrustedDownloads.insert(ObjectIdentifier(download)) }
+        let key = ObjectIdentifier(download)
+        activeDownloads[key] = model?.downloads.track(download, accountID: accountID)
+        if untrusted { untrustedDownloads.insert(key) }
     }
 
-    private func finish(_ download: WKDownload) {
-        activeDownloads.remove(ObjectIdentifier(download))
+    @discardableResult
+    private func finish(_ download: WKDownload) -> DownloadItem? {
         untrustedDownloads.remove(ObjectIdentifier(download))
+        return activeDownloads.removeValue(forKey: ObjectIdentifier(download))
     }
 
     nonisolated static func host(_ host: String, belongsTo domains: [String]) -> Bool {
@@ -404,9 +406,12 @@ extension WebSession: WKDownloadDelegate {
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
         let untrusted = untrustedDownloads.contains(ObjectIdentifier(download))
         let ask = untrusted || (model?.settings.askDownloadLocation ?? false)
+        let item = activeDownloads[ObjectIdentifier(download)]
         guard ask else {
             model?.log.write("download.started", ["account": accountID.uuidString])
-            return Self.uniqueDownloadURL(for: suggestedFilename)
+            let url = Self.uniqueDownloadURL(for: suggestedFilename)
+            item?.begin(at: url)
+            return url
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = Self.uniqueDownloadURL(for: suggestedFilename).lastPathComponent
@@ -417,21 +422,24 @@ extension WebSession: WKDownloadDelegate {
         NSApp.activate()
         let response = await panel.begin()
         guard response == .OK, let url = panel.url else {
-            finish(download)
+            if let item = finish(download) { model?.downloads.discard(item) }
             return nil
         }
         if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
         model?.log.write("download.started", ["account": accountID.uuidString, "asked": true])
+        item?.begin(at: url)
         return url
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        finish(download)
-        model?.downloadFinished(accountID: accountID)
+        let item = finish(download)
+        item?.finish()
+        model?.downloadFinished(accountID: accountID, filename: item?.filename)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        finish(download)
+        let nsError = error as NSError
+        finish(download)?.fail(cancelled: nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
         model?.log.write("download.failed", ["account": accountID.uuidString, "code": (error as NSError).code])
     }
 }

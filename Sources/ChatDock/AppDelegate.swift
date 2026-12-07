@@ -30,17 +30,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let hosting = NSHostingController(rootView: ContentView().environmentObject(model))
         hosting.sizingOptions = []
+        // Lets the SwiftUI .toolbar and the split view's sidebar drive the window's real toolbar.
+        hosting.sceneBridgingOptions = [.toolbars]
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         window.contentViewController = hosting
+        window.toolbarStyle = .unified
         window.setContentSize(NSSize(width: 1280, height: 820))
         window.minSize = NSSize(width: 720, height: 480)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.title = "ChatDock"
+        window.title = ""
+        window.isExcludedFromWindowsMenu = true
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("ChatDockMainWindow")
@@ -58,12 +62,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openPanelFromLaunchArgument()
     }
 
-    /// `open ChatDock.app --args -debugOpen add-service|settings|inbox` for screenshots and QA.
+    /// `open ChatDock.app --args -debugOpen add-service|settings|inbox|palette` for screenshots and QA.
     private func openPanelFromLaunchArgument() {
         switch UserDefaults.standard.string(forKey: "debugOpen") {
         case "add-service": model.showingAddAccount = true
         case "settings": model.panel = .settings
         case "inbox": model.panel = .inbox
+        case "palette": model.showingPalette = true
         default: break
         }
     }
@@ -115,6 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func previousAccount(_ sender: Any?) { model.selectNeighbor(-1) }
     @objc func sleepAccount(_ sender: Any?) { if let id = model.selectedID { model.requestSleep(id) } }
     @objc func toggleDoNotDisturb(_ sender: Any?) { model.settings.doNotDisturb.toggle() }
+    @objc func showPalette(_ sender: Any?) { model.showMainWindow(); model.showingPalette.toggle() }
+    @objc func toggleChatDockSidebar(_ sender: Any?) { model.toggleSidebar() }
+    @objc func goHome(_ sender: Any?) { if let id = model.selectedID { model.goHome(id) } }
+    @objc func duplicateAccount(_ sender: Any?) { if let id = model.selectedID { model.duplicate(id) } }
     @objc func showMainWindow(_ sender: Any?) { model.showMainWindow() }
 
     @objc func selectAccount(_ sender: NSMenuItem) {
@@ -157,7 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         add(edit, to: main)
 
         let view = NSMenu(title: "Xem")
+        view.addItem(item("Bảng lệnh…", #selector(showPalette(_:)), "k"))
+        view.addItem(item("Ẩn/hiện thanh bên", #selector(toggleChatDockSidebar(_:)), "s", [.command, .control]))
+        view.addItem(.separator())
         view.addItem(item("Tải lại trang", #selector(reloadPage(_:)), "r"))
+        view.addItem(item("Về trang chủ", #selector(goHome(_:)), "h", [.command, .shift]))
         view.addItem(item("Quay lại", #selector(goBack(_:)), "["))
         view.addItem(item("Tiến tới", #selector(goForward(_:)), "]"))
         view.addItem(.separator())
@@ -197,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         accountMenu.addItem(item("Thêm tài khoản…", #selector(addAccount(_:)), "n"))
         accountMenu.addItem(item("Cài đặt tài khoản này…", #selector(editAccount(_:)), "e", [.command, .option]))
         accountMenu.addItem(item("Cho tài khoản này ngủ", #selector(sleepAccount(_:))))
+        accountMenu.addItem(item("Nhân bản tài khoản này", #selector(duplicateAccount(_:))))
         accountMenu.addItem(.separator())
         let up = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!))
         let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))

@@ -4,10 +4,11 @@ struct ContentView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView(columnVisibility: $model.sidebarVisibility) {
             SidebarView()
-            Divider()
-            ZStack(alignment: .topTrailing) {
+                .navigationSplitViewColumnWidth(min: 84, ideal: 84, max: 84)
+        } detail: {
+            ZStack(alignment: .top) {
                 WebStackView(host: model.stack)
 
                 if model.accounts.isEmpty {
@@ -16,25 +17,21 @@ struct ContentView: View {
                     SleepingView(account: account)
                 }
 
-                if let id = model.selectedID, model.loading.contains(id), model.panel == .web {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("Đang tải…").font(.caption)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(12)
-                    .allowsHitTesting(false)
-                }
-
                 switch model.panel {
                 case .inbox: InboxView()
                 case .settings: SettingsView()
                 case .web: EmptyView()
                 }
+
+                if model.showingPalette {
+                    Color.black.opacity(0.18)
+                        .ignoresSafeArea()
+                        .onTapGesture { model.showingPalette = false }
+                    CommandPalette().padding(.top, 60)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .toolbar { MainToolbar(model: model) }
         }
         .frame(minWidth: 720, minHeight: 480)
         .sheet(isPresented: $model.showingAddAccount) {

@@ -68,6 +68,22 @@ final class CatalogTests: XCTestCase {
         }
     }
 
+    func testHomePageOverridesStartButNotDomains() throws {
+        var account = Account(serviceID: "custom", name: "Shop", customURL: "https://www.tammi.vn/")
+        XCTAssertEqual(account.allowedDomains, ["tammi.vn"])
+        account.homeURL = "https://www.tammi.vn/inbox?tab=2"
+        XCTAssertEqual(account.startURL.absoluteString, "https://www.tammi.vn/inbox?tab=2")
+        XCTAssertEqual(account.defaultURL.absoluteString, "https://www.tammi.vn/")
+        XCTAssertEqual(account.allowedDomains, ["tammi.vn"])
+        let decoded = try JSONDecoder().decode(Account.self, from: JSONEncoder().encode(account))
+        XCTAssertEqual(decoded.homeURL, account.homeURL)
+
+        var zalo = Account(serviceID: "zalo", name: "Zalo")
+        XCTAssertEqual(zalo.startURL.absoluteString, "https://chat.zalo.me/")
+        zalo.homeURL = "https://chat.zalo.me/?c=1"
+        XCTAssertEqual(zalo.startURL.absoluteString, "https://chat.zalo.me/?c=1")
+    }
+
     func testCustomAddressNormalization() {
         XCTAssertEqual(AddAccountView.normalize("tammi.vn"), "https://tammi.vn")
         XCTAssertEqual(AddAccountView.normalize(" http://a.b/c "), "http://a.b/c")

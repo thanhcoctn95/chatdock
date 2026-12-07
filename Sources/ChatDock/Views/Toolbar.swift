@@ -1,0 +1,362 @@
+import SwiftUI
+
+/// Toolbar of the main window: account title on the left; palette, downloads, reload and the
+/// account menu on the right.
+struct MainToolbar: ToolbarContent {
+    @ObservedObject var model: AppModel
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button {
+                model.toggleSidebar()
+            } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .help("Ẩn/hiện thanh bên (⌃⌘S)")
+        }
+        ToolbarItem(placement: .navigation) {
+            ToolbarTitle(model: model)
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                model.showingPalette = true
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "magnifyingglass")
+                    Text("⌘K").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .help("Bảng lệnh: chuyển tài khoản, chạy lệnh (⌘K)")
+
+            DownloadsButton(center: model.downloads)
+
+            Button {
+                model.reloadSelected()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .help("Tải lại trang (⌘R)")
+            .disabled(model.selectedID == nil)
+
+            if let account = model.selectedAccount {
+                AccountActionsMenu(model: model, account: account)
+            }
+        }
+    }
+}
+
+private struct ToolbarTitle: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch model.panel {
+            case .inbox:
+                Image(systemName: "tray.full")
+                Text("Hộp thư thông báo").font(.headline)
+            case .settings:
+                Image(systemName: "gearshape")
+                Text("Cài đặt").font(.headline)
+            case .web:
+                if let account = model.selectedAccount {
+                    AccountTile(account: account, size: 20)
+                    Text(account.name).font(.headline).lineLimit(1)
+                    if model.loading.contains(account.id) {
+                        ProgressView().controlSize(.small).help("Đang tải…")
+                    }
+                } else {
+                    Text("ChatDock").font(.headline)
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+        .fixedSize()
+    }
+}
+
+struct AccountActionsMenu: View {
+    @ObservedObject var model: AppModel
+    let account: Account
+
+    var body: some View {
+        Menu {
+            AccountActionItems(model: model, account: account)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuIndicator(.hidden)
+        .help("Tuỳ chọn tài khoản")
+    }
+}
+
+/// Shared by the toolbar "…" menu and the sidebar context menu.
+struct AccountActionItems: View {
+    @ObservedObject var model: AppModel
+    let account: Account
+
+    var body: some View {
+        if model.awake.contains(account.id) {
+            Button("Cho ngủ") { model.requestSleep(account.id) }
+        } else {
+            Button("Đánh thức") { model.wake(account.id) }
+        }
+        Button("Tải lại") { model.reload(account.id) }
+        Divider()
+        Button("Về trang chủ") { model.goHome(account.id) }
+        Button("Đặt trang này làm trang chủ") { model.setCurrentPageAsHome(account.id) }
+            .disabled(!model.awake.contains(account.id))
+        if account.homeURL != nil {
+            Button("Dùng lại trang chủ mặc định") {
+                model.update(account.id) { $0.homeURL = nil }
+                model.goHome(account.id)
+            }
+        }
+        Divider()
+        Button("Nhân bản (đăng nhập tài khoản khác)") { model.duplicate(account.id) }
+        Button("Cài đặt tài khoản…") { model.editingAccount = account }
+        Button("Xoá khỏi ChatDock…", role: .destructive) { model.pendingDelete = account }
+    }
+}
+
+// MARK: Downloads
+
+private struct DownloadsButton: View {
+    @ObservedObject var center: DownloadCenter
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            open.toggle()
+        } label: {
+            ZStack {
+                Image(systemName: "arrow.down")
+                if let fraction = center.activeFraction {
+                    Circle().stroke(Color.secondary.opacity(0.3), lineWidth: 2).frame(width: 20, height: 20)
+                    Circle().trim(from: 0, to: max(0.04, fraction))
+                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 20, height: 20)
+                }
+            }
+        }
+        .help(center.activeCount > 0 ? "Đang tải \(center.activeCount) tệp" : "Tải xuống")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            DownloadsPanel(center: center)
+        }
+    }
+}
+
+private struct DownloadsPanel: View {
+    @ObservedObject var center: DownloadCenter
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Tải xuống").font(.headline)
+                Spacer()
+                Button("Mở thư mục") {
+                    NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
+                }
+                Button("Xoá danh sách") { center.clearFinished() }
+                    .disabled(center.items.allSatisfy(\.isActive))
+            }
+            .padding(12)
+            Divider()
+            if center.items.isEmpty {
+                Text("Chưa có tệp nào được tải trong lần mở app này.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(28)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(center.items) { item in
+                            DownloadRow(item: item, account: model.account(item.accountID))
+                            Divider().padding(.leading, 52)
+                        }
+                    }
+                }
+                .frame(maxHeight: 340)
+            }
+        }
+        .frame(width: 380)
+    }
+}
+
+private struct DownloadRow: View {
+    @ObservedObject var item: DownloadItem
+    let account: Account?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSWorkspace.shared.icon(for: .init(filenameExtension: (item.filename as NSString).pathExtension) ?? .data))
+                .resizable()
+                .frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.filename).lineLimit(1).truncationMode(.middle)
+                if item.isActive {
+                    ProgressView(value: item.fraction).controlSize(.small)
+                }
+                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if item.isActive {
+                Button { item.cancel() } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Huỷ tải")
+            } else if item.state == .finished {
+                Button { item.reveal() } label: { Image(systemName: "magnifyingglass.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Hiện trong Finder")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { item.open() }
+    }
+
+    private var status: String {
+        let source = account?.name ?? "Tài khoản đã xoá"
+        let size = item.totalBytes > 0 ? ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file) : nil
+        switch item.state {
+        case .starting: return "Đang chuẩn bị · \(source)"
+        case .running: return "\(Int(item.fraction * 100))%\(size.map { " của \($0)" } ?? "") · \(source)"
+        case .finished: return [size, source, item.started.relativeVietnamese].compactMap { $0 }.joined(separator: " · ")
+        case .failed: return "Lỗi tải · \(source)"
+        case .cancelled: return "Đã huỷ · \(source)"
+        }
+    }
+}
+
+// MARK: Command palette
+
+struct CommandPalette: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var query = ""
+    @State private var highlighted = 0
+    @FocusState private var focused: Bool
+
+    private struct Command: Identifiable {
+        let id: String
+        let title: String
+        var detail = ""
+        var shortcut = ""
+        var symbol: String?
+        var account: Account?
+        var badge = 0
+        let run: () -> Void
+    }
+
+    private var commands: [Command] {
+        var list: [Command] = model.accounts.enumerated().map { index, account in
+            Command(
+                id: "account-\(account.id)", title: account.name,
+                detail: account.service.isCustom ? (account.defaultURL.host ?? "") : account.service.name,
+                shortcut: index < 9 ? "⌘\(index + 1)" : "", account: account,
+                badge: account.showBadge ? model.unread[account.id] ?? 0 : 0
+            ) { model.showMainWindow(); model.select(account.id) }
+        }
+        list.append(Command(id: "add", title: "Thêm dịch vụ…", shortcut: "⌘N", symbol: "plus") { model.showingAddAccount = true })
+        list.append(Command(id: "inbox", title: "Hộp thư thông báo", shortcut: "⇧⌘I", symbol: "tray.full") { model.panel = .inbox })
+        list.append(Command(
+            id: "dnd", title: model.settings.doNotDisturb ? "Tắt Không làm phiền" : "Bật Không làm phiền",
+            shortcut: "⇧⌘D", symbol: "moon"
+        ) { model.settings.doNotDisturb.toggle() })
+        list.append(Command(id: "settings", title: "Cài đặt", shortcut: "⌘,", symbol: "gearshape") { model.panel = .settings })
+        if let account = model.selectedAccount {
+            let name = account.name
+            list.append(Command(id: "reload", title: "Tải lại \(name)", shortcut: "⌘R", symbol: "arrow.clockwise") { model.reload(account.id) })
+            list.append(Command(id: "home", title: "Về trang chủ của \(name)", symbol: "house") { model.goHome(account.id) })
+            if model.awake.contains(account.id) {
+                list.append(Command(id: "sleep", title: "Cho \(name) ngủ", symbol: "moon.zzz") { model.requestSleep(account.id) })
+            }
+            list.append(Command(id: "duplicate", title: "Nhân bản \(name)", symbol: "plus.square.on.square") { model.duplicate(account.id) })
+            list.append(Command(id: "edit", title: "Cài đặt tài khoản \(name)…", shortcut: "⌥⌘E", symbol: "slider.horizontal.3") { model.editingAccount = account })
+        }
+        list.append(Command(id: "downloads", title: "Mở thư mục Tải về", symbol: "folder") {
+            NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
+        })
+        let needle = InboxStore.fold(query.trimmingCharacters(in: .whitespaces))
+        guard !needle.isEmpty else { return list }
+        return list.filter { command in
+            let haystack = InboxStore.fold(command.title + " " + command.detail)
+            return needle.split(separator: " ").allSatisfy { haystack.contains($0) }
+        }
+    }
+
+    var body: some View {
+        let items = commands
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Tìm tài khoản hoặc lệnh", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.title3)
+                    .focused($focused)
+                    .onSubmit { run(items) }
+            }
+            .padding(14)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, command in
+                            row(command, selected: index == highlighted)
+                                .id(command.id)
+                                .onTapGesture { highlighted = index; run(items) }
+                        }
+                        if items.isEmpty {
+                            Text("Không có kết quả").foregroundStyle(.secondary).padding(20)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(maxHeight: 360)
+                .onChange(of: highlighted) { _, value in
+                    if items.indices.contains(value) { proxy.scrollTo(items[value].id) }
+                }
+            }
+        }
+        .frame(width: 560)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.secondary.opacity(0.25)))
+        .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+        .onAppear { focused = true; highlighted = 0 }
+        .onChange(of: query) { highlighted = 0 }
+        .onKeyPress(.downArrow) { highlighted = min(highlighted + 1, max(items.count - 1, 0)); return .handled }
+        .onKeyPress(.upArrow) { highlighted = max(highlighted - 1, 0); return .handled }
+        .onKeyPress(.escape) { model.showingPalette = false; return .handled }
+    }
+
+    private func row(_ command: Command, selected: Bool) -> some View {
+        HStack(spacing: 10) {
+            if let account = command.account {
+                AccountTile(account: account, size: 24)
+            } else {
+                Image(systemName: command.symbol ?? "command")
+                    .frame(width: 24, height: 24)
+                    .foregroundStyle(.secondary)
+            }
+            Text(command.title).lineLimit(1)
+            if !command.detail.isEmpty, command.detail != command.title {
+                Text(command.detail).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if command.badge > 0 { CountBadge(count: command.badge) }
+            if !command.shortcut.isEmpty {
+                Text(command.shortcut).font(.callout.monospaced()).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Color.accentColor.opacity(0.25) : .clear))
+        .contentShape(Rectangle())
+    }
+
+    private func run(_ items: [Command]) {
+        guard items.indices.contains(highlighted) else { return }
+        let command = items[highlighted]
+        model.showingPalette = false
+        DispatchQueue.main.async { command.run() }
+    }
+}

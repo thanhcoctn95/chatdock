@@ -274,11 +274,14 @@ struct Account: Codable, Identifiable, Hashable {
     var sleepPolicy: SleepPolicy
     var zoom: Double
     var mediaAccess: MediaAccess
+    /// Replaces the service's start page ("Đặt trang này làm trang chủ").
+    var homeURL: String?
 
     init(
         id: UUID = UUID(), serviceID: String, name: String, customURL: String? = nil,
         notificationsEnabled: Bool = true, showBadge: Bool = true,
-        sleepPolicy: SleepPolicy = .alwaysAwake, zoom: Double = 1, mediaAccess: MediaAccess = .ask
+        sleepPolicy: SleepPolicy = .alwaysAwake, zoom: Double = 1, mediaAccess: MediaAccess = .ask,
+        homeURL: String? = nil
     ) {
         self.id = id
         self.serviceID = serviceID
@@ -289,6 +292,7 @@ struct Account: Codable, Identifiable, Hashable {
         self.sleepPolicy = sleepPolicy
         self.zoom = zoom
         self.mediaAccess = mediaAccess
+        self.homeURL = homeURL
     }
 
     init(from decoder: Decoder) throws {
@@ -302,11 +306,17 @@ struct Account: Codable, Identifiable, Hashable {
         sleepPolicy = try c.decodeIfPresent(SleepPolicy.self, forKey: .sleepPolicy) ?? .alwaysAwake
         zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
         mediaAccess = try c.decodeIfPresent(MediaAccess.self, forKey: .mediaAccess) ?? .ask
+        homeURL = try c.decodeIfPresent(String.self, forKey: .homeURL)
     }
 
     var service: ServiceDefinition { ServiceCatalog.find(serviceID) }
 
     var startURL: URL {
+        if let homeURL, let url = URL(string: homeURL) { return url }
+        return defaultURL
+    }
+
+    var defaultURL: URL {
         if service.isCustom {
             return customURL.flatMap(URL.init(string:)) ?? URL(string: "about:blank")!
         }
@@ -314,7 +324,7 @@ struct Account: Codable, Identifiable, Hashable {
     }
 
     var allowedDomains: [String] {
-        if service.isCustom, let host = startURL.host?.lowercased() {
+        if service.isCustom, let host = defaultURL.host?.lowercased() {
             return [host.hasPrefix("www.") ? String(host.dropFirst(4)) : host]
         }
         return service.domains

@@ -31,12 +31,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var inboxUnread = 0
     @Published private(set) var inboxRevision = 0
     @Published var showingAddAccount = false
+    @Published var showingPalette = false
+    @Published var sidebarVisibility = NavigationSplitViewVisibility.all
     @Published var editingAccount: Account?
     @Published var pendingDelete: Account?
 
     let stack = WebStackHostView()
     let paths = AppPaths()
     let notifier = Notifier()
+    let downloads = DownloadCenter()
     let log: DiagnosticsLog
     let inbox: InboxStore
     weak var window: NSWindow?
@@ -137,7 +140,7 @@ final class AppModel: ObservableObject {
             session.mediaAccess = updated.mediaAccess
             session.allowedDomains = updated.allowedDomains
             if updated.zoom != old.zoom { session.setZoom(updated.zoom) }
-            if updated.startURL != old.startURL { session.load(updated.startURL) }
+            if updated.defaultURL != old.defaultURL { session.load(updated.startURL) }
         }
         if !updated.notificationsEnabled { notifier.removeAll(accountID: id) }
         applyDockBadge()
@@ -278,6 +281,51 @@ final class AppModel: ObservableObject {
         if let session = sessions[id] { session.reload() } else { wake(id) }
     }
 
+    func goHome(_ id: UUID) {
+        guard let account = account(id) else { return }
+        if let session = sessions[id] { session.load(account.startURL) } else { select(id) }
+    }
+
+    /// Makes the page currently shown the account's start page. Only pages on the service's own
+    /// domains qualify, so a sign-in or external page cannot become the home page by accident.
+    func setCurrentPageAsHome(_ id: UUID) {
+        guard let account = account(id), let url = sessions[id]?.webView.url,
+              WebSession.isWebScheme(url), url.belongs(to: account.allowedDomains)
+        else { NSSound.beep(); return }
+        update(id) { $0.homeURL = url == $0.defaultURL ? nil : url.absoluteString }
+        log.write("account.homeSet", ["account": id.uuidString])
+    }
+
+    func canSetCurrentPageAsHome(_ id: UUID) -> Bool {
+        guard let account = account(id), let url = sessions[id]?.webView.url else { return false }
+        return WebSession.isWebScheme(url) && url.belongs(to: account.allowedDomains) && url != account.startURL
+    }
+
+    /// Same service and options, but its own empty cookie store: for signing in a second account.
+    func duplicate(_ id: UUID) {
+        guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
+        let source = accounts[index]
+        var copy = Account(
+            serviceID: source.serviceID, name: source.name, customURL: source.customURL,
+            notificationsEnabled: source.notificationsEnabled, showBadge: source.showBadge,
+            sleepPolicy: source.sleepPolicy, zoom: source.zoom, mediaAccess: source.mediaAccess
+        )
+        let names = Set(accounts.map(\.name))
+        var number = 2
+        while names.contains("\(source.name) \(number)") { number += 1 }
+        copy.name = "\(source.name) \(number)"
+        accounts.insert(copy, at: index + 1)
+        saveProfile()
+        log.write("account.duplicated", ["account": copy.id.uuidString, "service": copy.serviceID])
+        select(copy.id)
+    }
+
+    func session(for id: UUID) -> WebSession? { sessions[id] }
+
+    func toggleSidebar() {
+        withAnimation { sidebarVisibility = sidebarVisibility == .detailOnly ? .all : .detailOnly }
+    }
+
     func reloadSelected() { selectedID.map(reload) }
     func goBack() { selectedSession?.webView.goBack() }
     func goForward() { selectedSession?.webView.goForward() }
@@ -328,14 +376,10 @@ final class AppModel: ObservableObject {
         } else if let window, window.firstResponder is WKWebView {
             window.makeFirstResponder(window.contentView)
         }
-        if let account = selectedAccount {
-            let detail = account.service.isCustom ? (account.startURL.host ?? "") : account.service.name
-            window?.title = account.name
-            window?.subtitle = detail == account.name ? "" : detail
-        } else {
-            window?.title = "ChatDock"
-            window?.subtitle = ""
-        }
+        // The toolbar draws the account title itself. The window title stays empty (not hidden):
+        // hiding it also removes the flexible space that keeps the toolbar buttons on the right.
+        window?.title = ""
+        window?.setAccessibilityTitle(selectedAccount?.name ?? "ChatDock")
     }
 
     func refreshActivity(of session: WebSession) {
@@ -418,10 +462,10 @@ final class AppModel: ObservableObject {
         inboxRevision += 1
     }
 
-    func downloadFinished(accountID: UUID) {
+    func downloadFinished(accountID: UUID, filename: String?) {
         log.write("download.finished", ["account": accountID.uuidString])
         guard settings.notificationsEnabled, !settings.doNotDisturb else { return }
-        notifier.postInfo(title: "Đã tải xong", body: "Tệp đã được lưu vào thư mục Tải về.")
+        notifier.postInfo(title: "Đã tải xong", body: filename ?? "Tệp đã được lưu.")
     }
 
     // MARK: Settings
