@@ -1,0 +1,196 @@
+import AppKit
+import Combine
+import SwiftUI
+
+@main
+enum ChatDockMain {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let model = AppModel.shared
+    private var window: NSWindow!
+    private let accountMenu = NSMenu(title: "Tài khoản")
+    private var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let hosting = NSHostingController(rootView: ContentView().environmentObject(model))
+        hosting.sizingOptions = []
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        window.contentViewController = hosting
+        window.setContentSize(NSSize(width: 1280, height: 820))
+        window.minSize = NSSize(width: 720, height: 480)
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.title = "ChatDock"
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("ChatDockMainWindow")
+        model.window = window
+
+        buildMainMenu()
+        model.$accounts
+            .receive(on: RunLoop.main)
+            .sink { [weak self] accounts in self?.rebuildAccountMenu(accounts) }
+            .store(in: &cancellables)
+
+        model.bootstrap()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { model.showMainWindow() }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
+
+    func windowDidBecomeKey(_ notification: Notification) { changed() }
+    func windowDidResignKey(_ notification: Notification) { changed() }
+    func windowDidMiniaturize(_ notification: Notification) { changed() }
+    func windowDidDeminiaturize(_ notification: Notification) { changed() }
+    func windowWillClose(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.changed() }
+    }
+
+    private func changed() {
+        model.updateActivity()
+        model.markSelectedRead()
+    }
+
+    // MARK: Actions
+
+    @objc func showAbout(_ sender: Any?) {
+        let credits = NSAttributedString(
+            string: "Gom các ứng dụng nhắn tin vào một cửa sổ, mỗi tài khoản một kho đăng nhập riêng.\n\nCách đếm tin chưa đọc tham khảo ferdium-recipes (MIT).",
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
+        )
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+        NSApp.activate()
+    }
+
+    @objc func showSettings(_ sender: Any?) { model.showMainWindow(); model.panel = .settings }
+    @objc func toggleInbox(_ sender: Any?) { model.showMainWindow(); model.panel = model.panel == .inbox ? .web : .inbox }
+    @objc func addAccount(_ sender: Any?) { model.showMainWindow(); model.showingAddAccount = true }
+    @objc func editAccount(_ sender: Any?) { model.editingAccount = model.selectedAccount }
+    @objc func reloadPage(_ sender: Any?) { model.reloadSelected() }
+    @objc func goBack(_ sender: Any?) { model.goBack() }
+    @objc func goForward(_ sender: Any?) { model.goForward() }
+    @objc func zoomIn(_ sender: Any?) { model.zoom(by: 0.1) }
+    @objc func zoomOut(_ sender: Any?) { model.zoom(by: -0.1) }
+    @objc func zoomReset(_ sender: Any?) { model.zoom(by: nil) }
+    @objc func nextAccount(_ sender: Any?) { model.selectNeighbor(1) }
+    @objc func previousAccount(_ sender: Any?) { model.selectNeighbor(-1) }
+    @objc func sleepAccount(_ sender: Any?) { if let id = model.selectedID { model.sleep(id) } }
+    @objc func toggleDoNotDisturb(_ sender: Any?) { model.settings.doNotDisturb.toggle() }
+    @objc func showMainWindow(_ sender: Any?) { model.showMainWindow() }
+
+    @objc func selectAccount(_ sender: NSMenuItem) {
+        model.showMainWindow()
+        model.select(index: sender.tag)
+    }
+
+    // MARK: Menu
+
+    private func item(_ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+
+    private func buildMainMenu() {
+        let main = NSMenu()
+
+        let appMenu = NSMenu(title: "ChatDock")
+        appMenu.addItem(item("Giới thiệu ChatDock", #selector(showAbout(_:))))
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Cài đặt…", #selector(showSettings(_:)), ","))
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Ẩn ChatDock", #selector(NSApplication.hide(_:)), "h"))
+        appMenu.addItem(item("Ẩn ứng dụng khác", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
+        appMenu.addItem(item("Hiện tất cả", #selector(NSApplication.unhideAllApplications(_:))))
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Thoát ChatDock", #selector(NSApplication.terminate(_:)), "q"))
+        add(appMenu, to: main)
+
+        let edit = NSMenu(title: "Sửa")
+        edit.addItem(item("Hoàn tác", Selector(("undo:")), "z"))
+        edit.addItem(item("Làm lại", Selector(("redo:")), "z", [.command, .shift]))
+        edit.addItem(.separator())
+        edit.addItem(item("Cắt", #selector(NSText.cut(_:)), "x"))
+        edit.addItem(item("Sao chép", #selector(NSText.copy(_:)), "c"))
+        edit.addItem(item("Dán", #selector(NSText.paste(_:)), "v"))
+        edit.addItem(item("Dán và khớp kiểu", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .option, .shift]))
+        edit.addItem(item("Chọn tất cả", #selector(NSText.selectAll(_:)), "a"))
+        add(edit, to: main)
+
+        let view = NSMenu(title: "Xem")
+        view.addItem(item("Tải lại trang", #selector(reloadPage(_:)), "r"))
+        view.addItem(item("Quay lại", #selector(goBack(_:)), "["))
+        view.addItem(item("Tiến tới", #selector(goForward(_:)), "]"))
+        view.addItem(.separator())
+        view.addItem(item("Phóng to", #selector(zoomIn(_:)), "="))
+        view.addItem(item("Thu nhỏ", #selector(zoomOut(_:)), "-"))
+        view.addItem(item("Cỡ thật", #selector(zoomReset(_:)), "0"))
+        view.addItem(.separator())
+        view.addItem(item("Hộp thư thông báo", #selector(toggleInbox(_:)), "i", [.command, .shift]))
+        view.addItem(item("Không làm phiền", #selector(toggleDoNotDisturb(_:)), "d", [.command, .shift]))
+        view.addItem(.separator())
+        view.addItem(item("Toàn màn hình", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
+        add(view, to: main)
+
+        add(accountMenu, to: main)
+        rebuildAccountMenu(model.accounts)
+
+        let windowMenu = NSMenu(title: "Cửa sổ")
+        windowMenu.addItem(item("Thu nhỏ", #selector(NSWindow.performMiniaturize(_:)), "m"))
+        windowMenu.addItem(item("Thu phóng", #selector(NSWindow.performZoom(_:))))
+        windowMenu.addItem(item("Đóng", #selector(NSWindow.performClose(_:)), "w"))
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(item("Cửa sổ ChatDock", #selector(showMainWindow(_:))))
+        add(windowMenu, to: main)
+        NSApp.windowsMenu = windowMenu
+
+        NSApp.mainMenu = main
+    }
+
+    private func add(_ menu: NSMenu, to main: NSMenu) {
+        let holder = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
+        holder.submenu = menu
+        main.addItem(holder)
+    }
+
+    private func rebuildAccountMenu(_ accounts: [Account]) {
+        accountMenu.removeAllItems()
+        accountMenu.addItem(item("Thêm tài khoản…", #selector(addAccount(_:)), "n"))
+        accountMenu.addItem(item("Cài đặt tài khoản này…", #selector(editAccount(_:)), "e", [.command, .option]))
+        accountMenu.addItem(item("Cho tài khoản này ngủ", #selector(sleepAccount(_:))))
+        accountMenu.addItem(.separator())
+        let up = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!))
+        let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
+        accountMenu.addItem(item("Tài khoản trước", #selector(previousAccount(_:)), up, [.command, .option]))
+        accountMenu.addItem(item("Tài khoản tiếp theo", #selector(nextAccount(_:)), down, [.command, .option]))
+        guard !accounts.isEmpty else { return }
+        accountMenu.addItem(.separator())
+        for (index, account) in accounts.enumerated() {
+            let entry = item(account.name, #selector(selectAccount(_:)), index < 9 ? "\(index + 1)" : "")
+            entry.tag = index
+            accountMenu.addItem(entry)
+        }
+    }
+}

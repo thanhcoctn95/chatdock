@@ -1,0 +1,3 @@
+CFBundleDisplayName = "ChatDock";
+NSCameraUsageDescription = "ChatDock cần camera để gọi video trong Zalo, Messenger, Telegram, WhatsApp.";
+NSMicrophoneUsageDescription = "ChatDock cần micro để gọi thoại và gửi tin nhắn thoại.";

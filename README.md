@@ -1,0 +1,40 @@
+# ChatDock
+
+App macOS (SwiftUI + WKWebView) gom Zalo, Messenger, Telegram, WhatsApp, Instagram, Discord
+và trang tuỳ chỉnh vào một cửa sổ. Mỗi tài khoản có kho cookie riêng
+(`WKWebsiteDataStore(forIdentifier:)`), nên có thể đăng nhập nhiều tài khoản của cùng một dịch vụ.
+
+## Tính năng
+
+- Thanh bên trái: tài khoản kèm số tin chưa đọc, ⌘1…⌘9 để chuyển, chuột phải để có thêm tuỳ chọn.
+- Thông báo macOS cho tin nhắn mới. Bấm vào thông báo sẽ mở đúng tài khoản và cuộc trò chuyện.
+- Hộp thư thông báo (⇧⌘I): lịch sử lưu trong SQLite, tìm kiếm không cần gõ dấu.
+- Tổng số tin chưa đọc hiện trên Dock. Có chế độ Không làm phiền (⇧⌘D).
+- Chế độ "Ngủ khi không dùng" giúp tiết kiệm RAM. Đăng xuất từng tài khoản, chỉnh cỡ chữ (⌘= / ⌘-).
+- Hỗ trợ tải tệp về thư mục Tải về, chọn tệp để gửi, camera và micro khi gọi.
+
+## Build
+
+```sh
+./scripts/build-app.sh   # tạo build/ChatDock.app (tự ký bằng chứng chỉ Apple Development nếu có)
+./scripts/install.sh     # build, cài vào /Applications và mở app
+```
+
+Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.
+
+## Cách hoạt động
+
+- `Scripts.pageShim` chạy trong trang web: tạo `Notification` và `showNotification` rồi chuyển
+  chúng cho app. Shim cũng báo trang là "ẩn" khi tài khoản đó không hiển thị, để trang vẫn gửi
+  thông báo và không tự đánh dấu đã đọc.
+- `Scripts.probe` chạy trong vùng JS cô lập (trang web không nhìn thấy) và đếm tin chưa đọc
+  2 giây một lần.
+- Nếu Zalo, Messenger… đổi giao diện khiến số chưa đọc sai, hãy sửa selector trong `Scripts.swift`.
+
+## Dữ liệu
+
+- `~/Library/Application Support/ChatDock/`: `profile.json`, `inbox.sqlite`, `diagnostics.jsonl`
+  (nhật ký sự kiện, không chứa nội dung tin nhắn).
+- `~/Library/WebKit/vn.chatdock.ChatDock/`: cookie và dữ liệu đăng nhập của từng tài khoản.
+
+Xem `CREDITS.md` để biết phần tham khảo từ ferdium-recipes (MIT).

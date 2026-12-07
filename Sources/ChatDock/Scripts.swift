@@ -1,0 +1,312 @@
+import Foundation
+
+enum Scripts {
+    /// Appended to WebKit's default user agent so sites treat the view as desktop Safari.
+    static let applicationNameForUserAgent: String = {
+        let version = Bundle(path: "/Applications/Safari.app")?
+            .infoDictionary?["CFBundleShortVersionString"] as? String ?? "18.6"
+        return "Version/\(version) Safari/605.1.15"
+    }()
+
+    /// Runs in the page's own JS world at document start. WKWebView has no Web Notifications,
+    /// so this provides `Notification` / `showNotification` and forwards them to the app. It also
+    /// lets the app report the account as hidden while another account is on screen, so sites keep
+    /// sending notifications and do not mark background conversations as read.
+    static let pageShim = #"""
+    (() => {
+      'use strict';
+      if (window.__chatdock) return;
+      const handlers = window.webkit && window.webkit.messageHandlers;
+      const post = (message) => {
+        try { handlers && handlers.chatdock && handlers.chatdock.postMessage(message); } catch (_) {}
+      };
+      const state = { active: false, seq: 0, live: new Map() };
+
+      const plain = (value, depth = 0) => {
+        if (value == null || depth > 4) return '';
+        if (typeof value === 'string') return value;
+        if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+        try {
+          const props = value.props || {};
+          if (Array.isArray(props.content) && props.content.length) return plain(props.content[0], depth + 1);
+          if (props.children != null) {
+            const kids = Array.isArray(props.children) ? props.children : [props.children];
+            return kids.map((kid) => plain(kid, depth + 1)).join('');
+          }
+        } catch (_) {}
+        return '';
+      };
+      const absolute = (value) => {
+        try { return value ? new URL(String(value), location.href).href : ''; } catch (_) { return ''; }
+      };
+
+      try {
+        const proto = Document.prototype;
+        const hidden = Object.getOwnPropertyDescriptor(proto, 'hidden');
+        const visibility = Object.getOwnPropertyDescriptor(proto, 'visibilityState');
+        const hasFocus = proto.hasFocus;
+        if (hidden && hidden.get) {
+          Object.defineProperty(proto, 'hidden', {
+            configurable: true, enumerable: true,
+            get() { return !state.active || hidden.get.call(this); }
+          });
+        }
+        if (visibility && visibility.get) {
+          Object.defineProperty(proto, 'visibilityState', {
+            configurable: true, enumerable: true,
+            get() { return state.active ? visibility.get.call(this) : 'hidden'; }
+          });
+        }
+        if (typeof hasFocus === 'function') {
+          proto.hasFocus = function () { return state.active && hasFocus.call(this); };
+        }
+      } catch (_) {}
+
+      class ChatDockNotification extends EventTarget {
+        constructor(title, options) {
+          super();
+          const opts = options || {};
+          const id = 'n' + (++state.seq) + '-' + Date.now().toString(36);
+          Object.defineProperty(this, '__id', { value: id });
+          this.title = plain(title);
+          this.body = plain(opts.body);
+          this.tag = opts.tag != null ? String(opts.tag) : '';
+          this.icon = absolute(opts.icon);
+          this.image = absolute(opts.image);
+          this.badge = absolute(opts.badge);
+          this.data = opts.data === undefined ? null : opts.data;
+          this.silent = !!opts.silent;
+          this.renotify = !!opts.renotify;
+          this.requireInteraction = !!opts.requireInteraction;
+          this.dir = opts.dir || 'auto';
+          this.lang = opts.lang || '';
+          this.timestamp = opts.timestamp || Date.now();
+          this.actions = [];
+          this.onclick = null;
+          this.onclose = null;
+          this.onerror = null;
+          this.onshow = null;
+          state.live.set(id, this);
+          if (state.live.size > 300) state.live.delete(state.live.keys().next().value);
+          post({ type: 'notify', id, title: this.title, body: this.body, tag: this.tag, icon: this.icon, silent: this.silent });
+          setTimeout(() => this.__fire('show'), 0);
+        }
+        __fire(type) {
+          const event = new Event(type, { cancelable: true });
+          const handler = this['on' + type];
+          if (typeof handler === 'function') {
+            try { handler.call(this, event); } catch (error) { console.error(error); }
+          }
+          this.dispatchEvent(event);
+          return event;
+        }
+        close() {
+          if (!state.live.delete(this.__id)) return;
+          post({ type: 'close', id: this.__id });
+          this.__fire('close');
+        }
+        static get permission() { return 'granted'; }
+        static get maxActions() { return 0; }
+        static requestPermission(callback) {
+          if (typeof callback === 'function') {
+            try { callback('granted'); } catch (_) {}
+          }
+          return Promise.resolve('granted');
+        }
+      }
+
+      try {
+        Object.defineProperty(window, 'Notification', {
+          configurable: true, writable: true, value: ChatDockNotification
+        });
+      } catch (_) {}
+
+      try {
+        if (window.ServiceWorkerRegistration) {
+          const proto = window.ServiceWorkerRegistration.prototype;
+          proto.showNotification = function (title, options) {
+            new ChatDockNotification(title, options);
+            return Promise.resolve();
+          };
+          proto.getNotifications = function () {
+            return Promise.resolve([...state.live.values()]);
+          };
+        }
+      } catch (_) {}
+
+      try {
+        const permissions = navigator.permissions;
+        if (permissions && typeof permissions.query === 'function') {
+          const query = permissions.query.bind(permissions);
+          permissions.query = (descriptor) => {
+            const name = descriptor && descriptor.name;
+            if (name === 'notifications' || name === 'push') {
+              const status = new EventTarget();
+              status.state = 'granted';
+              status.status = 'granted';
+              status.name = name;
+              status.onchange = null;
+              return Promise.resolve(status);
+            }
+            return query(descriptor);
+          };
+        }
+      } catch (_) {}
+
+      const setActive = (value) => {
+        const next = !!value;
+        if (next === state.active) return;
+        state.active = next;
+        try { document.dispatchEvent(new Event('visibilitychange')); } catch (_) {}
+      };
+
+      const click = (id) => {
+        try { window.focus(); } catch (_) {}
+        const notification = state.live.get(String(id));
+        if (!notification) return false;
+        notification.__fire('click');
+        return true;
+      };
+
+      Object.defineProperty(window, '__chatdock', {
+        value: Object.freeze({ setActive, click, version: 1 }),
+        configurable: false, enumerable: false, writable: false
+      });
+    })();
+    """#
+
+    /// Runs in an isolated content world (the page cannot see or tamper with it) and reports
+    /// the unread count. Selector strategies adapted from ferdium-recipes (MIT).
+    static func probe(_ probe: UnreadProbe) -> String {
+        probeTemplate.replacingOccurrences(of: "__CHATDOCK_SERVICE__", with: probe.rawValue)
+    }
+
+    private static let probeTemplate = #"""
+    (() => {
+      'use strict';
+      if (window.__chatdockProbe) return;
+      window.__chatdockProbe = true;
+      const SERVICE = '__CHATDOCK_SERVICE__';
+      const handlers = window.webkit && window.webkit.messageHandlers;
+      const post = (message) => {
+        try { handlers && handlers.chatdockProbe && handlers.chatdockProbe.postMessage(message); } catch (_) {}
+      };
+      const toInt = (value) => {
+        const match = String(value == null ? '' : value).replace(/[.,\s]/g, '').match(/\d+/);
+        return match ? parseInt(match[0], 10) : 0;
+      };
+      const fromTitle = () => {
+        const match = document.title.match(/\((\d+)\+?\)/) || document.title.match(/^\[(\d+)\]/);
+        return match ? parseInt(match[1], 10) : 0;
+      };
+      const iconDigits = (element) => {
+        const cls = element ? element.getAttribute('class') || '' : '';
+        return cls.match(/fa-(\d)(_?plus)?/i);
+      };
+
+      let waDb = null;
+      let waOpening = false;
+
+      const counters = {
+        zalo() {
+          const tab = document.querySelector('[data-translate-title="STR_TAB_MESSAGE"]');
+          const badge = tab && tab.querySelector('[class*="leftbar-unread-badge"]');
+          if (!badge) return fromTitle();
+          const content = badge.querySelector('.z-noti-badge__content') || badge;
+          const label = (content.textContent || '').trim();
+          if (/\d/.test(label)) return toInt(label);
+          const total = iconDigits(content);
+          if (total && !total[2]) return parseInt(total[1], 10);
+          let sum = 0;
+          document.querySelectorAll('.conv-action__unread-v2 > div:not([class*="--noti-disable"])').forEach((row) => {
+            const item = row.querySelector('.z-noti-badge__content');
+            const text = item ? (item.textContent || '').trim() : '';
+            const digits = iconDigits(item);
+            sum += /\d/.test(text) ? toInt(text) : digits ? (digits[2] ? 6 : parseInt(digits[1], 10)) : 1;
+          });
+          return Math.max(sum, total ? 6 : 1);
+        },
+
+        messenger() {
+          const title = fromTitle();
+          if (title > 0) return title;
+          let sum = 0;
+          const prefixes = ['/t/', '/messages/t/', '/requests/t/', '/messages/requests/t/', '/marketplace/t/', '/messages/marketplace/t/'];
+          for (const prefix of prefixes) {
+            const anchor = document.querySelector(`a[href^="${prefix}"][role="link"][tabindex="0"][aria-label]`);
+            const label = anchor ? anchor.getAttribute('aria-label') || '' : '';
+            if (/unread|chưa đọc/i.test(label)) sum += toInt(label);
+          }
+          return sum;
+        },
+
+        telegram() {
+          let sum = 0;
+          document.querySelectorAll('.chat-list .ListItem .ChatBadge.unread:not(.muted)').forEach((badge) => {
+            sum += toInt(badge.textContent);
+          });
+          document.querySelectorAll('.rp:not(.is-muted)').forEach((row) => {
+            const badge = row.querySelector('.dialog-subtitle-badge');
+            if (badge) sum += toInt(badge.textContent);
+          });
+          return Math.max(sum, fromTitle());
+        },
+
+        whatsapp() {
+          return new Promise((resolve) => {
+            const fallback = () => resolve(fromTitle());
+            if (!waDb) {
+              if (!waOpening && indexedDB && typeof indexedDB.databases === 'function') {
+                waOpening = true;
+                indexedDB.databases().then((list) => {
+                  if (!list.some((db) => db.name === 'model-storage')) { waOpening = false; return; }
+                  const request = indexedDB.open('model-storage');
+                  request.onsuccess = () => {
+                    waDb = request.result;
+                    waDb.onversionchange = () => { try { waDb.close(); } catch (_) {} waDb = null; };
+                    waOpening = false;
+                  };
+                  request.onerror = () => { waOpening = false; };
+                  request.onblocked = () => { waOpening = false; };
+                }).catch(() => { waOpening = false; });
+              }
+              return fallback();
+            }
+            try {
+              const query = waDb.transaction('chat', 'readonly').objectStore('chat').getAll();
+              query.onsuccess = () => {
+                let sum = 0;
+                for (const chat of query.result || []) {
+                  const muted = (chat.muteExpiration && chat.muteExpiration !== 0) || chat.isAutoMuted;
+                  if (chat.unreadCount > 0 && !chat.archive && !muted) sum += chat.unreadCount;
+                }
+                resolve(sum);
+              };
+              query.onerror = fallback;
+            } catch (_) {
+              waDb = null;
+              fallback();
+            }
+          });
+        },
+
+        title: fromTitle
+      };
+
+      let lastCount = -1;
+      let lastTitle = null;
+      const tick = async () => {
+        let count = 0;
+        try { count = await (counters[SERVICE] || counters.title)(); } catch (_) { count = fromTitle(); }
+        if (!Number.isFinite(count) || count < 0) count = 0;
+        if (count !== lastCount || document.title !== lastTitle) {
+          lastCount = count;
+          lastTitle = document.title;
+          post({ type: 'unread', count, title: document.title });
+        }
+      };
+      setInterval(tick, 2000);
+      tick();
+    })();
+    """#
+}

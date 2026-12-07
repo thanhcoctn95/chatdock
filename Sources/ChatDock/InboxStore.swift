@@ -1,0 +1,177 @@
+import Foundation
+import SQLite3
+
+struct InboxEntry: Identifiable, Hashable {
+    let id: Int64
+    let accountID: UUID
+    let serviceID: String
+    let time: Date
+    let title: String
+    let body: String
+    let notificationID: String
+    var isRead: Bool
+}
+
+private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+/// Local history of every notification the accounts produced, searchable without diacritics.
+final class InboxStore {
+    private var db: OpaquePointer?
+
+    init(url: URL) {
+        if sqlite3_open(url.path, &db) != SQLITE_OK {
+            sqlite3_close(db)
+            db = nil
+            return
+        }
+        run("PRAGMA journal_mode=WAL")
+        run("""
+            CREATE TABLE IF NOT EXISTS entries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              service_id TEXT NOT NULL,
+              time REAL NOT NULL,
+              title TEXT NOT NULL DEFAULT '',
+              body TEXT NOT NULL DEFAULT '',
+              folded TEXT NOT NULL DEFAULT '',
+              notification_id TEXT NOT NULL DEFAULT '',
+              is_read INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+        run("CREATE INDEX IF NOT EXISTS entries_time ON entries(time DESC)")
+        run("CREATE INDEX IF NOT EXISTS entries_account ON entries(account_id, is_read)")
+    }
+
+    deinit { sqlite3_close(db) }
+
+    static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .replacingOccurrences(of: "đ", with: "d")
+    }
+
+    @discardableResult
+    func insert(accountID: UUID, serviceID: String, title: String, body: String, notificationID: String, isRead: Bool) -> Int64 {
+        let ok = run(
+            "INSERT INTO entries (account_id, service_id, time, title, body, folded, notification_id, is_read) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [accountID.uuidString, serviceID, Date().timeIntervalSince1970, title, body,
+             Self.fold(title + "\n" + body), notificationID, isRead]
+        )
+        return ok ? sqlite3_last_insert_rowid(db) : 0
+    }
+
+    func list(search: String, unreadOnly: Bool, limit: Int = 500) -> [InboxEntry] {
+        let needle = Self.fold(search.trimmingCharacters(in: .whitespacesAndNewlines))
+        let escaped = needle
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+        var entries: [InboxEntry] = []
+        run(
+            """
+            SELECT id, account_id, service_id, time, title, body, notification_id, is_read FROM entries
+            WHERE (?1 = '' OR folded LIKE ?2 ESCAPE '\\') AND (?3 = 0 OR is_read = 0)
+            ORDER BY time DESC LIMIT ?4
+            """,
+            [needle, "%" + escaped + "%", unreadOnly, limit]
+        ) { stmt in
+            guard let account = UUID(uuidString: Self.text(stmt, 1)) else { return }
+            entries.append(InboxEntry(
+                id: sqlite3_column_int64(stmt, 0),
+                accountID: account,
+                serviceID: Self.text(stmt, 2),
+                time: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
+                title: Self.text(stmt, 4),
+                body: Self.text(stmt, 5),
+                notificationID: Self.text(stmt, 6),
+                isRead: sqlite3_column_int(stmt, 7) != 0
+            ))
+        }
+        return entries
+    }
+
+    func unreadCount() -> Int {
+        var count = 0
+        run("SELECT COUNT(*) FROM entries WHERE is_read = 0") { count = Int(sqlite3_column_int64($0, 0)) }
+        return count
+    }
+
+    func markRead(id: Int64) { run("UPDATE entries SET is_read = 1 WHERE id = ?", [id]) }
+    func markRead(account: UUID) { run("UPDATE entries SET is_read = 1 WHERE account_id = ? AND is_read = 0", [account.uuidString]) }
+    func markAllRead() { run("UPDATE entries SET is_read = 1 WHERE is_read = 0") }
+    func delete(id: Int64) { run("DELETE FROM entries WHERE id = ?", [id]) }
+    func deleteAll() { run("DELETE FROM entries") }
+    func delete(account: UUID) { run("DELETE FROM entries WHERE account_id = ?", [account.uuidString]) }
+
+    func prune(keepDays: Int) {
+        guard keepDays > 0 else { return }
+        run("DELETE FROM entries WHERE time < ?", [Date().addingTimeInterval(-Double(keepDays) * 86_400).timeIntervalSince1970])
+    }
+
+    private static func text(_ stmt: OpaquePointer, _ column: Int32) -> String {
+        guard let raw = sqlite3_column_text(stmt, column) else { return "" }
+        return String(cString: raw)
+    }
+
+    @discardableResult
+    private func run(_ sql: String, _ binds: [Any] = [], row: ((OpaquePointer) -> Void)? = nil) -> Bool {
+        guard let db else { return false }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let stmt = statement else {
+            sqlite3_finalize(statement)
+            return false
+        }
+        defer { sqlite3_finalize(stmt) }
+        for (offset, value) in binds.enumerated() {
+            let index = Int32(offset + 1)
+            switch value {
+            case let value as String: sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT)
+            case let value as Double: sqlite3_bind_double(stmt, index, value)
+            case let value as Int64: sqlite3_bind_int64(stmt, index, value)
+            case let value as Int: sqlite3_bind_int64(stmt, index, Int64(value))
+            case let value as Bool: sqlite3_bind_int(stmt, index, value ? 1 : 0)
+            default: sqlite3_bind_null(stmt, index)
+            }
+        }
+        while true {
+            let code = sqlite3_step(stmt)
+            if code == SQLITE_ROW {
+                row?(stmt)
+            } else {
+                return code == SQLITE_DONE
+            }
+        }
+    }
+}
+
+/// Append-only event log. Never stores message titles or bodies.
+final class DiagnosticsLog {
+    private let url: URL
+    private let queue = DispatchQueue(label: "chatdock.diagnostics")
+    private let formatter = ISO8601DateFormatter()
+
+    init(url: URL) { self.url = url }
+
+    func write(_ event: String, _ fields: [String: Any] = [:]) {
+        var object = fields
+        object["event"] = event
+        object["time"] = formatter.string(from: Date())
+        guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
+        data.append(0x0A)
+        let url = url
+        queue.async {
+            let manager = FileManager.default
+            if let size = (try? manager.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 2_000_000 {
+                let old = url.appendingPathExtension("old")
+                try? manager.removeItem(at: old)
+                try? manager.moveItem(at: url, to: old)
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                handle.seekToEndOfFile()
+                handle.write(data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url)
+            }
+        }
+    }
+}
