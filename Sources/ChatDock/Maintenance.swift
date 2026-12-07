@@ -268,7 +268,7 @@ enum VersionHistory {
     static let all: [VersionNote] = [
         VersionNote(version: "0.3.0", date: "07/12/2026", changes: [
             "Cài đặt mở thành cửa sổ riêng (⌘,), không che trang đang xem.",
-            "Đổi biểu tượng từng tài khoản: logo dịch vụ, chữ hoặc emoji, ảnh tự chọn; trang tuỳ chỉnh tự lấy biểu tượng của trang.",
+            "Đổi biểu tượng từng tài khoản: logo dịch vụ, chữ hoặc emoji, ảnh tự chọn; trang tuỳ chỉnh tự lấy biểu tượng của trang (logo nhỏ có viền trong suốt được phóng cho vừa ô).",
             "Bấm liên kết tệp (tài liệu, nén, nhạc, phim…) tải thẳng trong app; danh sách Tải xuống tự hiện khi bắt đầu tải, chọn được thư mục lưu tệp.",
             "Giao diện sáng/tối cho ChatDock, nhấp nháy Dock khi có tin mới, tuỳ chọn ẩn số tin trên thanh menu, trạng thái quyền thông báo và nút gửi thông báo thử trong Cài đặt.",
             "Thoát app đóng hẳn các phiên đăng nhập để lần mở sau Zalo không báo đang mở ở tab khác.",

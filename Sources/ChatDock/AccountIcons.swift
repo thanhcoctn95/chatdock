@@ -16,14 +16,53 @@ enum AccountIcons {
     @MainActor static func image(for account: Account) -> NSImage? {
         let key = "\(account.id.uuidString)-\(account.iconRevision)"
         if let hit = cache[key] { return hit }
-        guard let image = NSImage(contentsOf: url(for: account.id)) else { return nil }
+        guard var data = try? Data(contentsOf: url(for: account.id)) else { return nil }
+        // Icons saved before margins were trimmed are repaired in place on first use.
+        if let fixed = trimmed(data), save(fixed, for: account.id) { data = fixed }
+        guard let image = NSImage(data: data) else { return nil }
         cache[key] = image
         return image
     }
 
     /// Square, center-cropped PNG of any image file or data the user picked.
     static func normalized(_ data: Data) -> Data? {
-        SenderPicture.thumbnail(data, side: side)
+        guard let png = SenderPicture.thumbnail(data, side: side) else { return nil }
+        return trimmed(png) ?? png
+    }
+
+    /// Crops transparent borders so a small logo on a large transparent canvas fills its tile.
+    /// Returns nil when the picture already fills (most of) the square or is fully transparent.
+    static func trimmed(_ png: Data) -> Data? {
+        guard let cg = NSBitmapImageRep(data: png)?.cgImage else { return nil }
+        let width = cg.width, height = cg.height
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        // Bitmap rows run top to bottom, matching CGImage.cropping(to:).
+        var minX = width, minY = height, maxX = -1, maxY = -1
+        for y in 0..<height {
+            for x in 0..<width where pixels[(y * width + x) * 4 + 3] > 8 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= 0 else { return nil }
+        let boxWidth = maxX - minX + 1, boxHeight = maxY - minY + 1
+        guard max(boxWidth, boxHeight) < min(width, height) * 85 / 100,
+              let crop = cg.cropping(to: CGRect(x: minX, y: minY, width: boxWidth, height: boxHeight))
+        else { return nil }
+        let out = Int(side)
+        guard let canvas = CGContext(data: nil, width: out, height: out, bitsPerComponent: 8, bytesPerRow: out * 4,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        canvas.interpolationQuality = .high
+        let scale = CGFloat(out) / CGFloat(max(boxWidth, boxHeight))
+        let drawWidth = CGFloat(boxWidth) * scale, drawHeight = CGFloat(boxHeight) * scale
+        canvas.draw(crop, in: CGRect(x: (CGFloat(out) - drawWidth) / 2, y: (CGFloat(out) - drawHeight) / 2, width: drawWidth, height: drawHeight))
+        guard let result = canvas.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:])
     }
 
     static func save(_ png: Data, for id: UUID) -> Bool {
@@ -74,7 +113,8 @@ enum AccountIcons {
         try {
           const canvas = document.createElement('canvas');
           canvas.width = canvas.height = 256;
-          const scale = Math.min(256 / (img.naturalWidth || 256), 256 / (img.naturalHeight || 256), 1);
+          // No upper bound: SVG stays sharp at any size, and small intrinsic sizes (32 px) are common.
+          const scale = Math.min(256 / (img.naturalWidth || 256), 256 / (img.naturalHeight || 256));
           const w = (img.naturalWidth || 256) * scale, h = (img.naturalHeight || 256) * scale;
           canvas.getContext('2d').drawImage(img, (256 - w) / 2, (256 - h) / 2, w, h);
           URL.revokeObjectURL(objectURL);
