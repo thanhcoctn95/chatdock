@@ -152,7 +152,11 @@ private struct MenuBarPopover: View {
                     }
                 }
                 Spacer()
-                if count > 0 { CountBadge(count: count) }
+                if count > 0 {
+                    CountBadge(count: count)
+                } else if account.showBadge && model.unreadDot.contains(account.id) {
+                    UnreadDot()
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: 36)

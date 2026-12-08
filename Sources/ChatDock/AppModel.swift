@@ -62,6 +62,9 @@ final class AppModel: ObservableObject {
         }
     }
     @Published private(set) var unread: [UUID: Int] = [:]
+    /// Accounts with unread messages the page shows without a number (Discord servers where
+    /// nobody mentioned you). Not counted in any total.
+    @Published private(set) var unreadDot: Set<UUID> = []
     @Published private(set) var awake: Set<UUID> = []
     @Published private(set) var loading: Set<UUID> = []
     @Published private(set) var inboxUnread = 0
@@ -399,6 +402,7 @@ final class AppModel: ObservableObject {
                     .removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
             }
             unread[id] = nil
+            unreadDot.remove(id)
             applyDockBadge()
         }
     }
@@ -615,7 +619,10 @@ final class AppModel: ObservableObject {
         loading.remove(id)
         sleptAt[id] = Date()
         if checking?.id == id, !keepUnread { checking = nil }
-        if !keepUnread { unread[id] = nil }
+        if !keepUnread {
+            unread[id] = nil
+            unreadDot.remove(id)
+        }
         proxyDown.remove(id)
         log.write("account.sleep", ["account": id.uuidString])
         applyDockBadge()
@@ -950,7 +957,11 @@ final class AppModel: ObservableObject {
         if value { loading.insert(accountID) } else { loading.remove(accountID) }
     }
 
-    func setUnread(accountID: UUID, count: Int) {
+    func setUnread(accountID: UUID, count: Int, dot: Bool = false) {
+        let showDot = dot && count == 0
+        if showDot != unreadDot.contains(accountID) {
+            if showDot { unreadDot.insert(accountID) } else { unreadDot.remove(accountID) }
+        }
         guard unread[accountID] != count else { return }
         unread[accountID] = count
         log.write("unread", ["account": accountID.uuidString, "count": count])
@@ -1303,7 +1314,7 @@ final class AppModel: ObservableObject {
         for step in 1...accounts.count {
             let account = accounts[(start + step + accounts.count) % accounts.count]
             if focusHidden.contains(account.id) { continue }
-            if (unread[account.id] ?? 0) > 0, account.id != selectedID || panel != .web {
+            if (unread[account.id] ?? 0) > 0 || unreadDot.contains(account.id), account.id != selectedID || panel != .web {
                 showMainWindow()
                 select(account.id)
                 return

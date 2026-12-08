@@ -490,17 +490,39 @@ enum Scripts {
           }
         },
 
+        // Number badges in the server list are mentions and direct messages. Discord puts "•" in
+        // the title when servers only have messages that do not mention you: shown as a dot.
+        discord() {
+          let direct = 0;
+          document.querySelectorAll('[class*="lowerBadge_"] [class*="numberBadge_"]').forEach((badge) => {
+            direct += toInt(badge.textContent);
+          });
+          const count = Math.max(direct, fromTitle());
+          return { count, indirect: count === 0 && /^\s*•|•\s*Discord/.test(document.title) };
+        },
+
         title: fromTitle
       };
 
       let lastCount = -1;
+      let lastIndirect = false;
       const tick = async () => {
         let count = 0;
-        try { count = await (counters[SERVICE] || counters.title)(); } catch (_) { count = fromTitle(); }
+        let indirect = false;
+        try {
+          const result = await (counters[SERVICE] || counters.title)();
+          if (result && typeof result === 'object') {
+            count = result.count;
+            indirect = !!result.indirect;
+          } else {
+            count = result;
+          }
+        } catch (_) { count = fromTitle(); }
         if (!Number.isFinite(count) || count < 0) count = 0;
-        if (count !== lastCount) {
+        if (count !== lastCount || indirect !== lastIndirect) {
           lastCount = count;
-          post({ type: 'unread', count });
+          lastIndirect = indirect;
+          post({ type: 'unread', count, indirect });
         }
       };
       setInterval(tick, 2000);

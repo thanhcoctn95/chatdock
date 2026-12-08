@@ -28,6 +28,34 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertEqual(InboxStore.fold("Ｆｕｌｌwidth"), "fullwidth")
     }
 
+    func testCursorReadsNewEntriesInOrderAndNeverGoesBack() {
+        let store = makeStore()
+        XCTAssertEqual(store.latestID(), 0)
+        let first = add(store, "Nhóm A", "một")
+        let cursor = store.latestID()
+        XCTAssertEqual(cursor, first)
+        let second = add(store, "Nhóm B", "hai")
+        let third = add(store, "Nhóm A", "ba")
+        XCTAssertEqual(store.entries(after: cursor, limit: 10).map(\.id), [second, third])
+        XCTAssertEqual(store.entries(after: cursor, limit: 1).map(\.body), ["hai"])
+        store.deleteAll()
+        XCTAssertEqual(store.latestID(), 0)
+        XCTAssertGreaterThan(add(store, "Nhóm C", "bốn"), third)
+    }
+
+    func testRecentTitlesAreDistinctPerAccountNewestFirst() {
+        let store = makeStore()
+        let one = UUID(), two = UUID()
+        store.insert(accountID: one, serviceID: "zalo", title: "Nhóm A", body: "", notificationID: "", isRead: false, time: Date(timeIntervalSince1970: 100))
+        store.insert(accountID: one, serviceID: "zalo", title: "Nhóm B", body: "", notificationID: "", isRead: false, time: Date(timeIntervalSince1970: 200))
+        store.insert(accountID: one, serviceID: "zalo", title: "Nhóm A", body: "", notificationID: "", isRead: false, time: Date(timeIntervalSince1970: 300))
+        store.insert(accountID: two, serviceID: "zalo", title: "Nhóm A", body: "", notificationID: "", isRead: false, time: Date(timeIntervalSince1970: 250))
+        store.insert(accountID: two, serviceID: "zalo", title: "", body: "", notificationID: "", isRead: false, time: Date(timeIntervalSince1970: 400))
+        let titles = store.recentTitles(limit: 10)
+        XCTAssertEqual(titles.map(\.title), ["Nhóm A", "Nhóm A", "Nhóm B"])
+        XCTAssertEqual(titles.map(\.accountID), [one, two, one])
+    }
+
     func testUsesFullTextSearch() {
         XCTAssertTrue(makeStore().hasFullTextSearch)
     }

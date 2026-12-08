@@ -13,19 +13,34 @@ final class RemoteControl {
 
     func handle(_ method: String, _ params: [String: Any]) async throws -> Any {
         guard let model else { throw ControlError("unavailable", "ChatDock đang đóng.") }
-        model.log.write("control", ["method": method])
+        // chatdock-mcp polls for channel events every few seconds; only deliveries are worth noting.
+        let polling = method == "channel.next"
+        if !polling { model.log.write("control", ["method": method]) }
         let account = (params["account"] as? String).flatMap { Self.match($0, in: visibleAccounts(model)) }
         let action = Self.methods[method]?.label ?? method
         do {
             if let error = Self.permissionError(method, model.settings) { throw error }
             let result = try await perform(method, params, model)
-            model.recordControl(ControlActivity(
-                action: action, account: account?.name, detail: Self.conversationName(result), outcome: Self.outcome(method, result), ok: true
-            ))
+            if polling {
+                let events = (result as? [String: Any])?["events"] as? [[String: Any]] ?? []
+                if !events.isEmpty {
+                    model.log.write("control.channel", ["events": events.count])
+                    model.recordControl(ControlActivity(
+                        action: action, account: Self.distinct(events, "account"), detail: Self.distinct(events, "conversation"),
+                        outcome: Self.outcome(method, result), ok: true
+                    ))
+                }
+            } else {
+                model.recordControl(ControlActivity(
+                    action: action, account: account?.name, detail: Self.conversationName(result), outcome: Self.outcome(method, result), ok: true
+                ))
+            }
             return result
         } catch {
             let message = (error as? ControlError)?.message ?? error.localizedDescription
-            model.recordControl(ControlActivity(action: action, account: account?.name, detail: nil, outcome: message, ok: false))
+            if !polling {
+                model.recordControl(ControlActivity(action: action, account: account?.name, detail: nil, outcome: message, ok: false))
+            }
             throw error
         }
     }
@@ -48,6 +63,7 @@ final class RemoteControl {
         "conversations.list": ("Xem danh sách hội thoại", .read),
         "messages.read": ("Đọc tin nhắn", .read),
         "messages.send": ("Gửi tin nhắn", .send),
+        "channel.next": ("Đẩy tin mới vào Claude Code", .read),
     ]
 
     nonisolated static func permissionError(_ method: String, _ settings: AppSettings) -> ControlError? {
@@ -61,7 +77,11 @@ final class RemoteControl {
             return ControlError("forbidden", "Bạn đã tắt quyền gửi tin nhắn cho trình AI (ChatDock › Cài đặt › Trình AI (MCP)).")
         case .manage where !settings.controlManageApp:
             return ControlError("forbidden", "Bạn đã tắt quyền điều khiển ChatDock (mở, ngủ, tải lại tài khoản, Không làm phiền) cho trình AI.")
-        default: return nil
+        default:
+            if method == "channel.next", !settings.channelEnabled {
+                return ControlError("channel_off", "Chưa bật “Đẩy tin mới vào Claude Code” (ChatDock › Cài đặt › Trình AI (MCP)).")
+            }
+            return nil
         }
     }
 
@@ -80,6 +100,13 @@ final class RemoteControl {
         ((result as? [String: Any])?["conversation"] as? [String: Any])?["name"] as? String
     }
 
+    /// The different values of `key` in order, for the activity list.
+    nonisolated static func distinct(_ events: [[String: Any]], _ key: String) -> String? {
+        var seen: [String] = []
+        for case let value as String in events.map({ $0[key] }) where !seen.contains(value) { seen.append(value) }
+        return seen.isEmpty ? nil : seen.joined(separator: ", ")
+    }
+
     /// A short result for the activity list; never message content.
     nonisolated static func outcome(_ method: String, _ result: Any) -> String {
         let object = result as? [String: Any]
@@ -89,6 +116,7 @@ final class RemoteControl {
         case "conversations.list": return "\((object?["conversations"] as? [Any])?.count ?? 0) hội thoại"
         case "notifications.search": return "\((result as? [Any])?.count ?? 0) thông báo"
         case "accounts.list": return "\((result as? [Any])?.count ?? 0) tài khoản"
+        case "channel.next": return "\((object?["events"] as? [Any])?.count ?? 0) tin"
         default: return "Xong"
         }
     }
@@ -167,6 +195,8 @@ final class RemoteControl {
             }
             model.log.write("control.read", ["account": account.id.uuidString, "messages": (result["messages"] as? [Any])?.count ?? 0])
             return ["account": account.name, "conversation": result["conversation"] ?? NSNull(), "messages": result["messages"] ?? []]
+        case "channel.next":
+            return try await channelNext(params, model)
         case "messages.send":
             let account = try resolve(params["account"], in: model)
             let text = (params["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -275,6 +305,54 @@ final class RemoteControl {
             }
     }
 
+    // MARK: Channel
+
+    /// New notifications of the chosen conversations since `after`, read from the inbox so nothing is
+    /// marked read in the service. Waits up to `wait` seconds for one to arrive. Without `after` it
+    /// only returns the current cursor, so a new session starts with messages that come next.
+    private func channelNext(_ params: [String: Any], _ model: AppModel) async throws -> [String: Any] {
+        func reply(_ cursor: Int64, _ events: [[String: Any]] = []) -> [String: Any] {
+            ["cursor": cursor, "events": events, "batchSeconds": max(0, model.settings.channelBatchSeconds)]
+        }
+        let latest = model.inbox.latestID()
+        guard let after = (params["after"] as? NSNumber)?.int64Value else { return reply(latest) }
+        // A cursor past the newest id means the inbox file was replaced.
+        var cursor = after > latest ? latest : after
+        let deadline = Date().addingTimeInterval(min(max((params["wait"] as? NSNumber)?.doubleValue ?? 25, 0), 50))
+        while true {
+            if let error = Self.permissionError("channel.next", model.settings) { throw error }
+            // Held while locked: the cursor stays put, so the messages arrive after unlocking.
+            if !model.locked {
+                let entries = model.inbox.entries(after: cursor, limit: 200)
+                if let last = entries.last { cursor = last.id }
+                let events = Self.channelEvents(entries, rules: model.settings.channelRules, accounts: visibleAccounts(model))
+                if !events.isEmpty { return reply(cursor, events) }
+                if entries.count == 200 { continue }
+            }
+            if Date() >= deadline { return reply(cursor) }
+            try await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// The entries that belong to a chosen conversation of an account AI assistants may see.
+    nonisolated static func channelEvents(_ entries: [InboxEntry], rules: [ChannelRule], accounts: [Account]) -> [[String: Any]] {
+        let byID = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return entries.compactMap { entry in
+            guard let account = byID[entry.accountID],
+                  let rule = rules.first(where: { $0.matches(accountID: entry.accountID, title: entry.title) }) else { return nil }
+            return [
+                "id": entry.id,
+                "rule": rule.id.uuidString,
+                "account": account.name,
+                "accountId": account.id.uuidString,
+                "service": account.service.id,
+                "conversation": entry.title,
+                "text": entry.body,
+                "time": iso(entry.time),
+            ]
+        }
+    }
+
     // MARK: Messaging
 
     static let listNote = "Chỉ gồm các hội thoại đang hiện trong danh sách gần đây của trang."
@@ -363,6 +441,10 @@ final class RemoteControl {
                 "sendMessages": model.settings.controlSendMessages,
                 "manageApp": model.settings.controlManageApp,
             ],
+            "channel": [
+                "enabled": model.settings.channelEnabled && model.settings.controlReadMessages,
+                "conversations": model.settings.channelRules.filter { rule in visible.contains { $0.id == rule.accountID } }.count,
+            ],
             "focusSchedulesActive": model.activeFocusSchedules.map(\.name),
             "hiddenByFocus": visible.filter { model.focusHidden.contains($0.id) }.count,
         ]
@@ -415,7 +497,7 @@ final class RemoteControl {
         return accounts.filter { InboxStore.fold($0.service.name) == folded }.onlyElement
     }
 
-    static func iso(_ date: Date) -> String {
+    nonisolated static func iso(_ date: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = .current
         return formatter.string(from: date)

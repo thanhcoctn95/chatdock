@@ -1125,6 +1125,8 @@ private struct ControlSettings: View {
             }
             .disabled(!enabled)
 
+            ChannelSection()
+
             Section {
                 Picker("Trình AI", selection: $client) {
                     ForEach(MCPClient.allCases) { Text($0.title).tag($0) }
@@ -1278,6 +1280,150 @@ private struct ControlSettings: View {
                 checking = false
             }
         }
+    }
+}
+
+/// Which conversations chatdock-mcp pushes into Claude Code sessions (Claude Code channels).
+private struct ChannelSection: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var suggestions: [(accountID: UUID, title: String)] = []
+    @State private var typing = false
+    @State private var typedAccount: UUID?
+    @State private var typedName = ""
+    @State private var copied = false
+
+    static let launchCommand = "claude --dangerously-load-development-channels server:chatdock"
+
+    private var settings: AppSettings { model.settings }
+    private var usable: Bool { settings.allowControl && settings.controlReadMessages }
+    private var visibleAccounts: [Account] { model.accounts.filter { !settings.controlHiddenAccounts.contains($0.id) } }
+
+    var body: some View {
+        Section {
+            Toggle("Đẩy tin mới của các hội thoại dưới đây vào Claude Code", isOn: $model.settings.channelEnabled)
+            if settings.allowControl && !settings.controlReadMessages {
+                Label("Cần bật quyền “Đọc tin nhắn và thông báo” ở trên.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            Picker("Gom các tin đến gần nhau trong", selection: $model.settings.channelBatchSeconds) {
+                Text("15 giây").tag(15)
+                Text("30 giây").tag(30)
+                Text("1 phút").tag(60)
+                Text("2 phút").tag(120)
+            }
+            if settings.channelRules.isEmpty {
+                Text("Chưa chọn hội thoại nào, nên chưa có tin nào được đẩy.").foregroundStyle(.secondary)
+            }
+            ForEach(settings.channelRules) { rule in
+                row(rule)
+            }
+            HStack {
+                Menu("Thêm hội thoại") { addMenu }
+                    .fixedSize()
+                Spacer()
+            }
+            if typing { typedRow }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Mở Claude Code bằng lệnh dưới đây (thêm máy chủ chatdock vào Claude Code trước, xem mục Kết nối trình AI):")
+                    .fixedSize(horizontal: false, vertical: true)
+                CodeBlock(text: Self.launchCommand)
+                HStack {
+                    Button("Chép") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(Self.launchCommand, forType: .string)
+                        copied = true
+                    }
+                    if copied { Text("Đã chép").foregroundStyle(.secondary) }
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("Đẩy tin mới vào Claude Code")
+        } footer: {
+            Text("Dùng tính năng Channels của Claude Code (bản thử nghiệm, cần đăng nhập claude.ai hoặc Console). Tin lấy từ hộp thư thông báo của ChatDock nên không bị đánh dấu đã đọc. Hội thoại được nhận theo đúng tên hiện trên thông báo. Mọi người trong hội thoại đã chọn đều đưa được chữ vào phiên Claude, nên chỉ chọn hội thoại bạn tin; Claude vẫn phải hỏi bạn trước khi gửi tin. Tin chỉ tới khi phiên Claude Code đang mở; lúc ChatDock khoá, tin được giữ lại đến khi mở khoá.")
+                .settingsFooter()
+        }
+        .disabled(!usable)
+        .onAppear(perform: reload)
+        .onChange(of: model.inboxRevision) { reload() }
+    }
+
+    private func row(_ rule: ChannelRule) -> some View {
+        let account = model.account(rule.accountID)
+        let hidden = settings.controlHiddenAccounts.contains(rule.accountID)
+        return HStack(spacing: 8) {
+            if let account { AccountTile(account: account, size: 20) }
+            Text(rule.conversation)
+            Text(account?.name ?? "Tài khoản đã xoá").foregroundStyle(.secondary)
+            if hidden {
+                Text("tài khoản đang ẩn với trình AI").font(.caption).foregroundStyle(.orange)
+            }
+            Spacer()
+            Button {
+                model.settings.channelRules.removeAll { $0.id == rule.id }
+            } label: {
+                Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Bỏ hội thoại này")
+        }
+    }
+
+    @ViewBuilder
+    private var addMenu: some View {
+        let candidates = suggestions.filter { item in
+            visibleAccounts.contains { $0.id == item.accountID }
+                && !settings.channelRules.contains { $0.matches(accountID: item.accountID, title: item.title) }
+        }
+        ForEach(visibleAccounts.filter { account in candidates.contains { $0.accountID == account.id } }) { account in
+            Section(account.name) {
+                ForEach(candidates.filter { $0.accountID == account.id }.prefix(10), id: \.title) { item in
+                    Button(item.title) { add(account.id, item.title) }
+                }
+            }
+        }
+        if candidates.isEmpty {
+            Text("Chưa có thông báo nào để chọn")
+        }
+        Divider()
+        Button("Nhập tên hội thoại…") {
+            typedAccount = typedAccount ?? visibleAccounts.first?.id
+            typing = true
+        }
+    }
+
+    private var typedRow: some View {
+        HStack {
+            Picker("", selection: $typedAccount) {
+                ForEach(visibleAccounts) { Text($0.name).tag(Optional($0.id)) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            TextField("Tên nhóm hoặc người, đúng như trên thông báo", text: $typedName)
+                .onSubmit(addTyped)
+            Button("Thêm", action: addTyped)
+                .disabled(typedAccount == nil || ChannelRule.key(typedName).isEmpty)
+            Button("Huỷ") {
+                typing = false
+                typedName = ""
+            }
+        }
+    }
+
+    private func addTyped() {
+        guard let account = typedAccount, !ChannelRule.key(typedName).isEmpty else { return }
+        add(account, typedName.trimmingCharacters(in: .whitespacesAndNewlines))
+        typedName = ""
+        typing = false
+    }
+
+    private func add(_ account: UUID, _ conversation: String) {
+        guard !settings.channelRules.contains(where: { $0.matches(accountID: account, title: conversation) }) else { return }
+        model.settings.channelRules.append(ChannelRule(accountID: account, conversation: conversation))
+    }
+
+    private func reload() {
+        suggestions = model.inbox.recentTitles(limit: 200)
     }
 }
 

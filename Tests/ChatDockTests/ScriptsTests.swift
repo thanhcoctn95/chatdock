@@ -295,6 +295,32 @@ final class ScriptsTests: XCTestCase {
         XCTAssertEqual(unread(recorder), 6)
     }
 
+    func testDiscordCountsMentionBadgesAndDotsOtherUnread() async throws {
+        let (webView, recorder) = makeWebView(probe: .discord)
+        let html = """
+            <title>• Discord | #chung | Nhóm</title>
+            <nav>
+              <div class="listItem_abc"><div class="lowerBadge_x1"><div class="numberBadge_y2">2</div></div></div>
+              <div class="listItem_abc"><div class="lowerBadge_x1"><div class="numberBadge_y2">1</div></div></div>
+            </nav>
+            """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://discord.com/channels/@me")!)
+        await wait { self.unread(recorder) != nil }
+        XCTAssertEqual(unread(recorder), 3)
+        XCTAssertEqual(recorder.last("unread")?["indirect"] as? Bool, false)
+
+        // Only servers with messages that do not mention you: no number, a dot.
+        _ = try await webView.evaluateJavaScript("document.querySelector('nav').remove()", in: nil, contentWorld: .page)
+        await wait { self.unread(recorder) == 0 }
+        XCTAssertEqual(unread(recorder), 0)
+        XCTAssertEqual(recorder.last("unread")?["indirect"] as? Bool, true)
+
+        _ = try await webView.evaluateJavaScript("document.title = 'Discord | #chung | Nhóm'", in: nil, contentWorld: .page)
+        await wait { recorder.last("unread")?["indirect"] as? Bool == false }
+        XCTAssertEqual(recorder.last("unread")?["indirect"] as? Bool, false)
+        XCTAssertEqual(unread(recorder), 0)
+    }
+
     func testTitleFallback() async {
         let (webView, recorder) = makeWebView(probe: .title)
         webView.loadHTMLString("<title>(12) Discord</title>", baseURL: URL(string: "https://discord.com/app")!)

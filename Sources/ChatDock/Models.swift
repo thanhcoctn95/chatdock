@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 enum UnreadProbe: String {
-    case zalo, messenger, telegram, whatsapp, title
+    case zalo, messenger, telegram, whatsapp, discord, title
 }
 
 enum ServiceGroup: String, CaseIterable, Identifiable {
@@ -112,7 +112,7 @@ enum ServiceCatalog {
         ServiceDefinition(
             id: "discord", name: "Discord", subtitle: "discord.com", url: "https://discord.com/app",
             symbol: "gamecontroller.fill", gradient: [0x7983F5, 0x4752C4],
-            domains: ["discord.com", "discord.gg", "discordapp.com", "discordapp.net"], group: .popular
+            domains: ["discord.com", "discord.gg", "discordapp.com", "discordapp.net"], probe: .discord, group: .popular
         ),
         ServiceDefinition(
             id: "whatsapp", name: "WhatsApp", subtitle: "web.whatsapp.com", url: "https://web.whatsapp.com/",
@@ -585,6 +585,22 @@ struct Account: Codable, Identifiable, Hashable {
     }
 }
 
+/// A conversation whose new notifications are pushed to Claude Code. Matched against the
+/// notification title, which is the conversation (group or person) name on the chat services.
+struct ChannelRule: Codable, Equatable, Hashable, Identifiable {
+    var id = UUID()
+    var accountID: UUID
+    var conversation: String
+
+    func matches(accountID: UUID, title: String) -> Bool {
+        accountID == self.accountID && Self.key(title) == Self.key(conversation) && !Self.key(conversation).isEmpty
+    }
+
+    static func key(_ name: String) -> String {
+        InboxStore.fold(name.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
 struct AppSettings: Codable, Equatable {
     var notificationsEnabled = true
     var playSound = true
@@ -652,6 +668,11 @@ struct AppSettings: Codable, Equatable {
     var controlManageApp = true
     /// Accounts AI assistants can neither see nor use.
     var controlHiddenAccounts: Set<UUID> = []
+    /// Pushes new notifications of `channelRules` into Claude Code sessions (Claude Code channels).
+    var channelEnabled = false
+    /// Messages arriving within this many seconds of the first one go out as one event.
+    var channelBatchSeconds = 30
+    var channelRules: [ChannelRule] = []
 
     init() {}
 
@@ -733,6 +754,9 @@ struct AppSettings: Codable, Equatable {
         controlSendMessages = try c.decodeIfPresent(Bool.self, forKey: .controlSendMessages) ?? true
         controlManageApp = try c.decodeIfPresent(Bool.self, forKey: .controlManageApp) ?? true
         controlHiddenAccounts = try c.decodeIfPresent(Set<UUID>.self, forKey: .controlHiddenAccounts) ?? []
+        channelEnabled = try c.decodeIfPresent(Bool.self, forKey: .channelEnabled) ?? false
+        channelBatchSeconds = try c.decodeIfPresent(Int.self, forKey: .channelBatchSeconds) ?? 30
+        channelRules = try c.decodeIfPresent([ChannelRule].self, forKey: .channelRules) ?? []
     }
 
     /// Settings taken from a backup, except those that belong to this Mac: app lock, shortcuts,
@@ -765,6 +789,9 @@ struct AppSettings: Codable, Equatable {
         result.controlSendMessages = controlSendMessages
         result.controlManageApp = controlManageApp
         result.controlHiddenAccounts = controlHiddenAccounts
+        result.channelEnabled = channelEnabled
+        result.channelBatchSeconds = channelBatchSeconds
+        result.channelRules = channelRules
         return result
     }
 

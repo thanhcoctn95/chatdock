@@ -189,15 +189,16 @@ private struct SidebarAccountButton: View {
         let selected = model.selectedID == account.id && model.panel == .web
         let asleep = !model.awake.contains(account.id)
         let badge = account.showBadge ? (model.unread[account.id] ?? 0) : 0
+        let dot = account.showBadge && model.unreadDot.contains(account.id)
 
         Button {
             model.select(account.id)
         } label: {
             Group {
                 if expanded {
-                    expandedRow(selected: selected, asleep: asleep, badge: badge)
+                    expandedRow(selected: selected, asleep: asleep, badge: badge, dot: dot)
                 } else {
-                    compactTile(selected: selected, asleep: asleep, badge: badge)
+                    compactTile(selected: selected, asleep: asleep, badge: badge, dot: dot)
                 }
             }
             .contentShape(Rectangle())
@@ -224,11 +225,15 @@ private struct SidebarAccountButton: View {
 
     private static let ringGap: CGFloat = 4
 
-    private func compactTile(selected: Bool, asleep: Bool, badge: Int) -> some View {
+    private func compactTile(selected: Bool, asleep: Bool, badge: Int, dot: Bool) -> some View {
         VStack(spacing: 4) {
             tile(size: 44, asleep: asleep)
                 .overlay(alignment: .topTrailing) {
-                    if badge > 0 { CountBadge(count: badge).offset(x: 8, y: -7) }
+                    if badge > 0 {
+                        CountBadge(count: badge).offset(x: 8, y: -7)
+                    } else if dot {
+                        UnreadDot().offset(x: 4, y: -4)
+                    }
                 }
                 .padding(Self.ringGap)
                 .background {
@@ -251,21 +256,25 @@ private struct SidebarAccountButton: View {
         }
     }
 
-    private func expandedRow(selected: Bool, asleep: Bool, badge: Int) -> some View {
+    private func expandedRow(selected: Bool, asleep: Bool, badge: Int, dot: Bool) -> some View {
         HStack(spacing: 10) {
             tile(size: 36, asleep: asleep)
             VStack(alignment: .leading, spacing: 1) {
                 Text(account.name)
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected || !asleep ? .primary : .secondary)
-                Text(status(asleep: asleep, badge: badge))
+                Text(status(asleep: asleep, badge: badge, dot: dot))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
             .lineLimit(1)
             .truncationMode(.tail)
             Spacer(minLength: 0)
-            if badge > 0 { CountBadge(count: badge) }
+            if badge > 0 {
+                CountBadge(count: badge)
+            } else if dot {
+                UnreadDot()
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -276,10 +285,11 @@ private struct SidebarAccountButton: View {
     }
 
     /// Second line of a wide sidebar row.
-    private func status(asleep: Bool, badge: Int) -> String {
+    private func status(asleep: Bool, badge: Int, dot: Bool) -> String {
         if model.proxyDown.contains(account.id) { return "Proxy không kết nối được" }
         if asleep { return account.sleepPolicy == .deep ? "Ngủ sâu" : "Đang ngủ" }
         if badge > 0 { return "\(badge) tin chưa đọc" }
+        if dot { return "Có tin mới" }
         let note = account.note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !note.isEmpty { return note }
         if !account.notificationsEnabled { return "Đã tắt thông báo" }

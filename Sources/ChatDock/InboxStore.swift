@@ -143,6 +143,48 @@ final class InboxStore {
         return entries
     }
 
+    /// Ids only grow (AUTOINCREMENT), so the newest id works as a cursor for new entries.
+    func latestID() -> Int64 {
+        var id: Int64 = 0
+        run("SELECT COALESCE(MAX(id), 0) FROM entries") { id = sqlite3_column_int64($0, 0) }
+        return id
+    }
+
+    /// Entries newer than `id`, oldest first, without pictures.
+    func entries(after id: Int64, limit: Int) -> [InboxEntry] {
+        var entries: [InboxEntry] = []
+        run(
+            "SELECT id, account_id, service_id, time, title, body, notification_id, is_read FROM entries WHERE id > ? ORDER BY id LIMIT ?",
+            [id, limit]
+        ) { stmt in
+            guard let account = UUID(uuidString: Self.text(stmt, 1)) else { return }
+            entries.append(InboxEntry(
+                id: sqlite3_column_int64(stmt, 0),
+                accountID: account,
+                serviceID: Self.text(stmt, 2),
+                time: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
+                title: Self.text(stmt, 4),
+                body: Self.text(stmt, 5),
+                notificationID: Self.text(stmt, 6),
+                isRead: sqlite3_column_int(stmt, 7) != 0
+            ))
+        }
+        return entries
+    }
+
+    /// Distinct notification titles per account, most recent first.
+    func recentTitles(limit: Int) -> [(accountID: UUID, title: String)] {
+        var result: [(accountID: UUID, title: String)] = []
+        run(
+            "SELECT account_id, title FROM entries WHERE title != '' GROUP BY account_id, title ORDER BY MAX(time) DESC LIMIT ?",
+            [limit]
+        ) { stmt in
+            guard let account = UUID(uuidString: Self.text(stmt, 0)) else { return }
+            result.append((account, Self.text(stmt, 1)))
+        }
+        return result
+    }
+
     func unreadCount() -> Int {
         var count = 0
         run("SELECT COUNT(*) FROM entries WHERE is_read = 0") { count = Int(sqlite3_column_int64($0, 0)) }

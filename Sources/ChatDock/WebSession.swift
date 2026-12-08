@@ -321,7 +321,7 @@ final class WebSession: NSObject {
             }
         case "unread":
             let count = (body["count"] as? NSNumber)?.intValue ?? 0
-            model?.setUnread(accountID: accountID, count: max(0, count))
+            model?.setUnread(accountID: accountID, count: max(0, count), dot: body["indirect"] as? Bool ?? false)
         case "autoclick":
             // The page only detects; the app clicks. The cooldown lives here because the
             // page reloads after "Kích hoạt" (fresh JS world) and isolated-world storage

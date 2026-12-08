@@ -256,6 +256,67 @@ final class RemoteControlMatchTests: XCTestCase {
         XCTAssertNil(RemoteControl.match(shop.id.uuidString, in: visible))
     }
 
+    func testChannelIsOffByDefaultAndStaysLocal() throws {
+        let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"allowControl":true}"#.utf8))
+        XCTAssertFalse(old.channelEnabled)
+        XCTAssertEqual(old.channelBatchSeconds, 30)
+        XCTAssertTrue(old.channelRules.isEmpty)
+
+        var local = AppSettings()
+        local.channelEnabled = true
+        local.channelBatchSeconds = 60
+        local.channelRules = [ChannelRule(accountID: UUID(), conversation: "Triển khai SSO")]
+        let imported = local.importing(AppSettings())
+        XCTAssertTrue(imported.channelEnabled)
+        XCTAssertEqual(imported.channelBatchSeconds, 60)
+        XCTAssertEqual(imported.channelRules, local.channelRules)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(local)), local)
+    }
+
+    func testChannelNeedsItsSwitchAndReadPermission() {
+        var settings = AppSettings()
+        settings.allowControl = true
+        XCTAssertEqual(RemoteControl.permissionError("channel.next", settings)?.code, "channel_off")
+        settings.channelEnabled = true
+        XCTAssertNil(RemoteControl.permissionError("channel.next", settings))
+        settings.controlReadMessages = false
+        XCTAssertEqual(RemoteControl.permissionError("channel.next", settings)?.code, "forbidden")
+        settings.controlReadMessages = true
+        settings.allowControl = false
+        XCTAssertEqual(RemoteControl.permissionError("channel.next", settings)?.code, "forbidden")
+    }
+
+    func testChannelPushesOnlyChosenConversationsOfVisibleAccounts() {
+        let work = Account(serviceID: "zalo", name: "Zalo Công ty")
+        let home = Account(serviceID: "zalo", name: "Zalo Nhà")
+        let hidden = Account(serviceID: "telegram", name: "Telegram")
+        let rules = [
+            ChannelRule(accountID: work.id, conversation: "Triển khai SSO-2026 "),
+            ChannelRule(accountID: hidden.id, conversation: "Dev"),
+            ChannelRule(accountID: home.id, conversation: "  "),
+        ]
+        func entry(_ id: Int64, _ account: Account, _ title: String) -> InboxEntry {
+            InboxEntry(id: id, accountID: account.id, serviceID: account.serviceID, time: Date(timeIntervalSince1970: 1_800_000_000),
+                       title: title, body: "Huy: lên UAT nhé", notificationID: "n\(id)", isRead: false)
+        }
+        let entries = [
+            entry(1, work, "trien khai sso-2026"),
+            entry(2, work, "Gia đình"),
+            entry(3, home, "Triển khai SSO-2026"),
+            entry(4, hidden, "Dev"),
+            entry(5, home, ""),
+        ]
+        let visible = RemoteControl.visible([work, home, hidden], hidden: [hidden.id])
+        let events = RemoteControl.channelEvents(entries, rules: rules, accounts: visible)
+        XCTAssertEqual(events.compactMap { $0["id"] as? Int64 }, [1])
+        XCTAssertEqual(events.first?["account"] as? String, "Zalo Công ty")
+        XCTAssertEqual(events.first?["conversation"] as? String, "trien khai sso-2026")
+        XCTAssertEqual(events.first?["rule"] as? String, rules[0].id.uuidString)
+        XCTAssertEqual(events.first?["text"] as? String, "Huy: lên UAT nhé")
+        XCTAssertEqual(RemoteControl.outcome("channel.next", ["events": events]), "1 tin")
+        XCTAssertEqual(RemoteControl.distinct([["account": "A"], ["account": "B"], ["account": "A"]], "account"), "A, B")
+    }
+
     func testActivityOutcomeNeverCarriesContent() {
         XCTAssertEqual(RemoteControl.outcome("messages.send", ["sent": true, "conversation": ["name": "Lan"]]), "Đã gửi")
         XCTAssertEqual(RemoteControl.outcome("messages.send", ["sent": false]), "Bạn đã huỷ hoặc không xác nhận")

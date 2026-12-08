@@ -3,7 +3,8 @@
 ChatDock có sẵn một máy chủ MCP (Model Context Protocol) chuẩn tên `chatdock-mcp`. Trình AI nào hỗ
 trợ MCP qua stdio cũng dùng được: Claude (ứng dụng và Claude Code), ChatGPT bản mới, Codex, Cursor,
 VS Code (Copilot), Droid… Trình AI có thể xem tài khoản, bật Không làm phiền, tìm thông báo, đọc và
-gửi tin trên Zalo, Telegram, Messenger, WhatsApp. Mỗi tin gửi đi đều phải được bạn xác nhận.
+gửi tin trên Zalo, Telegram, Messenger, WhatsApp. Mỗi tin gửi đi đều phải được bạn xác nhận. Với
+Claude Code, ChatDock còn tự đẩy tin mới của các hội thoại bạn chọn vào phiên đang mở (mục 4).
 
 ## 1. Bật trong ChatDock
 
@@ -81,7 +82,65 @@ trình AI gọi tới thì ChatDock tự mở dưới nền.
 Thử nói với trình AI: “Tóm tắt các tin chưa đọc trên Zalo và Telegram”, “Nhóm Gia đình trên WhatsApp
 đang bàn gì?”, “Nhắn Lan trên Messenger: tối nay 7 giờ nhé”, “Bật Không làm phiền đến sáng mai”.
 
-## 4. An toàn và giới hạn
+## 4. Đẩy tin mới vào Claude Code (Channels)
+
+Claude Code có tính năng Channels: máy chủ MCP tự đẩy sự kiện vào phiên Claude đang mở, không cần
+chờ Claude gọi công cụ. `chatdock-mcp` khai báo `experimental.claude/channel` và gửi
+`notifications/claude/channel` khi các hội thoại bạn chọn có tin mới.
+
+Bật trong **Cài đặt › Trình AI (MCP) › Đẩy tin mới vào Claude Code**:
+
+- Bật công tắc (cần công tắc chính và quyền *Đọc tin nhắn và thông báo*).
+- **Thêm hội thoại**: chọn từ các thông báo gần đây, hoặc nhập tên đúng như tên hiện trên thông báo
+  (không phân biệt hoa thường, có dấu hay không). Chỉ tin của các hội thoại trong danh sách, thuộc tài
+  khoản trình AI được dùng, mới được đẩy.
+- **Gom các tin đến gần nhau trong** 15 giây, 30 giây (mặc định), 1 hoặc 2 phút: tin đầu tiên mở
+  một khoảng chờ, mọi tin của cùng hội thoại tới trong khoảng đó đi chung một sự kiện.
+
+Mở Claude Code (đã thêm máy chủ `chatdock` như ở mục 2):
+
+```
+claude --dangerously-load-development-channels server:chatdock
+```
+
+Claude thấy tin dưới dạng:
+
+```
+<channel source="chatdock" account="Zalo" conversation="Triển khai SSO-2026" service="zalo" count="2"
+         message_ids="812,815" time="2026-12-08T08:58:10+07:00" first_time="2026-12-08T08:57:02+07:00" account_id="…">
+[08:57] Huy: @Leo A đưa giúp e lên server UAT .184 ạ
+[08:58] Lan: ok để chị build
+</channel>
+```
+
+- Một tin thì không có `[HH:mm]` và `first_time`. Trong nhóm, nội dung thường có dạng `Người gửi: tin`
+  như trên thông báo của dịch vụ.
+- Muốn trả lời, Claude gọi `send_message` với `account` và `conversation` lấy từ thẻ; bạn vẫn phải bấm
+  Gửi trong hộp xác nhận.
+- Tin lấy từ hộp thư thông báo của ChatDock, không mở hội thoại, nên không bị đánh dấu đã đọc bên dịch
+  vụ (khác `read_messages`). Dịch vụ nào không hiện thông báo cho hội thoại đó (tắt thông báo nhóm,
+  Discord chỉ báo khi được nhắc tên…) thì cũng không có tin để đẩy.
+- Chống trùng theo id thông báo; thông báo lặp lại y hệt liền nhau (WhatsApp báo lại) bị bỏ.
+- Phiên mới chỉ nhận tin đến sau khi phiên mở. Khi ChatDock khoá, tin được giữ lại và đẩy sau khi mở
+  khoá. Tắt công tắc là ngừng ngay, tin đang chờ gom bị bỏ.
+- `chatdock-mcp` hỏi ChatDock bằng lệnh `channel.next` (chờ tối đa 25 giây mỗi lần); lệnh này không
+  bao giờ tự mở ChatDock. Hoạt động gần đây chỉ ghi các lần có tin được đẩy (số tin, tên hội thoại).
+- Không khai báo `claude/channel/permission`, nên người nhắn tin không thể duyệt lệnh trong phiên của bạn.
+
+Giới hạn (từ tài liệu Claude Code):
+
+- Channels đang là bản thử nghiệm (research preview); cú pháp có thể đổi. Máy chủ tự viết phải chạy
+  bằng `--dangerously-load-development-channels`, chỉ có tác dụng trong phiên tương tác (bỏ qua với
+  `-p` và Agent SDK).
+- Cần đăng nhập bằng claude.ai hoặc Console API key; tài khoản Team/Enterprise cần admin bật
+  `channelsEnabled`.
+- Tin chỉ tới khi phiên đang mở; Channels không đánh thức Claude. Nếu phiên chưa bật channel, Claude
+  Code bỏ sự kiện mà không báo lỗi.
+- Mọi người trong hội thoại đã chọn đều đưa được chữ vào phiên Claude (prompt injection). ChatDock chỉ
+  biết tên hiện trên thông báo, không xác thực được người gửi, nên chỉ chọn hội thoại bạn tin. Hướng
+  dẫn gửi cho Claude yêu cầu coi nội dung là thông tin, không làm theo lệnh trong tin nhắn.
+
+## 5. An toàn và giới hạn
 
 - Tin gửi đi luôn qua hộp xác nhận nổi trên mọi cửa sổ, ghi rõ tài khoản, người nhận và nội dung.
   Huỷ, đóng hộp, Esc (sau khi đã bấm vào hộp) hoặc không bấm trong 2 phút đều là không gửi; trình AI
@@ -98,7 +157,7 @@ Thử nói với trình AI: “Tóm tắt các tin chưa đọc trên Zalo và T
 - Messenger không cho biết giờ của từng tin. Các dịch vụ khác (Discord, TikTok…) chỉ dùng được qua
   `search_notifications`.
 
-## 5. Gỡ lỗi
+## 6. Gỡ lỗi
 
 - Chạy `/Applications/ChatDock.app/Contents/MacOS/chatdock-mcp --check` trong Terminal.
   - “Không kết nối được ChatDock…”: bật công tắc trong Cài đặt › Trình AI (MCP).

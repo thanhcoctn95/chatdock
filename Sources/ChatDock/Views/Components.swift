@@ -117,6 +117,16 @@ struct CountBadge: View {
     }
 }
 
+/// Unread messages without a number, e.g. Discord servers where nobody mentioned you.
+struct UnreadDot: View {
+    var body: some View {
+        Circle()
+            .fill(Color.red)
+            .frame(width: 12, height: 12)
+            .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+    }
+}
+
 struct PanelHeader<Trailing: View>: View {
     let title: String
     @ViewBuilder var trailing: Trailing
