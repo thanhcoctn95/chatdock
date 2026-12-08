@@ -281,7 +281,7 @@ enum VersionHistory {
             "Lịch tập trung: ẩn các tài khoản đã chọn theo khung giờ và ngày trong tuần (khỏi thanh bên, Dock, thanh menu); thông báo trong giờ tập trung được gộp lại báo một lần khi hết giờ.",
             "Điều khiển bằng AI (MCP): trình AI bất kỳ (Claude, ChatGPT, Cursor, Codex, Droid…) xem tài khoản, bật Không làm phiền, tìm thông báo, đọc và gửi tin Zalo, Telegram, Messenger, WhatsApp; mỗi tin gửi đi đều cần bạn bấm Gửi trong hộp xác nhận. Bật, chọn quyền (đọc, gửi, điều khiển app) và tài khoản được dùng, xem hướng dẫn từng trình AI trong Cài đặt › Trình AI (MCP).",
             "Discord báo đúng tin chưa đọc: số tin nhắc tên và tin riêng, cùng chấm đỏ khi các server chỉ có tin mới không nhắc tên bạn.",
-            "Đẩy tin mới vào Claude Code (Channels): chọn các hội thoại cần theo dõi, tin mới của chúng được gom lại rồi tự hiện trong phiên Claude Code đang mở, không đánh dấu đã đọc bên dịch vụ.",
+            "Tin mới cho trình AI: chọn các hội thoại cần theo dõi, mọi trình AI lấy tin mới của chúng bằng công cụ get_new_messages hoặc đăng ký tài nguyên chatdock://messages/new để được báo khi có tin; Claude Code còn tự hiện tin trong phiên đang mở (Channels). Không đánh dấu đã đọc bên dịch vụ.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
             "Cài đặt chia mục, trang Lưu trữ, biểu tượng thanh menu, giờ yên lặng và khoá app.",

@@ -585,7 +585,7 @@ struct Account: Codable, Identifiable, Hashable {
     }
 }
 
-/// A conversation whose new notifications are pushed to Claude Code. Matched against the
+/// A conversation whose new notifications AI assistants receive through chatdock-mcp. Matched against the
 /// notification title, which is the conversation (group or person) name on the chat services.
 struct ChannelRule: Codable, Equatable, Hashable, Identifiable {
     var id = UUID()
@@ -668,7 +668,8 @@ struct AppSettings: Codable, Equatable {
     var controlManageApp = true
     /// Accounts AI assistants can neither see nor use.
     var controlHiddenAccounts: Set<UUID> = []
-    /// Pushes new notifications of `channelRules` into Claude Code sessions (Claude Code channels).
+    /// Hands new notifications of `channelRules` to AI assistants (get_new_messages, the new-messages
+    /// resource, Claude Code channels).
     var channelEnabled = false
     /// Messages arriving within this many seconds of the first one go out as one event.
     var channelBatchSeconds = 30

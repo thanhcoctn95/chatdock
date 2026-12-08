@@ -1283,7 +1283,8 @@ private struct ControlSettings: View {
     }
 }
 
-/// Which conversations chatdock-mcp pushes into Claude Code sessions (Claude Code channels).
+/// Which conversations' new messages chatdock-mcp hands to AI assistants (get_new_messages, the
+/// chatdock://messages/new resource, and Claude Code channels).
 private struct ChannelSection: View {
     @EnvironmentObject private var model: AppModel
     @State private var suggestions: [(accountID: UUID, title: String)] = []
@@ -1300,7 +1301,7 @@ private struct ChannelSection: View {
 
     var body: some View {
         Section {
-            Toggle("Đẩy tin mới của các hội thoại dưới đây vào Claude Code", isOn: $model.settings.channelEnabled)
+            Toggle("Cho trình AI nhận tin mới của các hội thoại dưới đây", isOn: $model.settings.channelEnabled)
             if settings.allowControl && !settings.controlReadMessages {
                 Label("Cần bật quyền “Đọc tin nhắn và thông báo” ở trên.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -1312,7 +1313,7 @@ private struct ChannelSection: View {
                 Text("2 phút").tag(120)
             }
             if settings.channelRules.isEmpty {
-                Text("Chưa chọn hội thoại nào, nên chưa có tin nào được đẩy.").foregroundStyle(.secondary)
+                Text("Chưa chọn hội thoại nào, nên trình AI chưa nhận được tin mới nào.").foregroundStyle(.secondary)
             }
             ForEach(settings.channelRules) { rule in
                 row(rule)
@@ -1324,7 +1325,7 @@ private struct ChannelSection: View {
             }
             if typing { typedRow }
             VStack(alignment: .leading, spacing: 8) {
-                Text("Mở Claude Code bằng lệnh dưới đây (thêm máy chủ chatdock vào Claude Code trước, xem mục Kết nối trình AI):")
+                Text("Riêng Claude Code: mở bằng lệnh dưới đây để tin mới tự hiện trong phiên đang mở (thêm máy chủ chatdock vào Claude Code trước, xem mục Kết nối trình AI):")
                     .fixedSize(horizontal: false, vertical: true)
                 CodeBlock(text: Self.launchCommand)
                 HStack {
@@ -1338,9 +1339,9 @@ private struct ChannelSection: View {
             }
             .padding(.vertical, 4)
         } header: {
-            Text("Đẩy tin mới vào Claude Code")
+            Text("Tin mới cho trình AI")
         } footer: {
-            Text("Dùng tính năng Channels của Claude Code (bản thử nghiệm, cần đăng nhập claude.ai hoặc Console). Tin lấy từ hộp thư thông báo của ChatDock nên không bị đánh dấu đã đọc. Hội thoại được nhận theo đúng tên hiện trên thông báo. Mọi người trong hội thoại đã chọn đều đưa được chữ vào phiên Claude, nên chỉ chọn hội thoại bạn tin; Claude vẫn phải hỏi bạn trước khi gửi tin. Tin chỉ tới khi phiên Claude Code đang mở; lúc ChatDock khoá, tin được giữ lại đến khi mở khoá.")
+            Text("Mọi trình AI đã kết nối lấy được tin mới của các hội thoại này bằng công cụ get_new_messages, hoặc đăng ký tài nguyên chatdock://messages/new để được báo khi có tin (gom theo thời gian ở trên). Claude Code mở bằng lệnh trên còn nhận tin ngay trong phiên (tính năng Channels, bản thử nghiệm). Tin lấy từ hộp thư thông báo của ChatDock nên không bị đánh dấu đã đọc. Hội thoại được nhận theo đúng tên hiện trên thông báo. Mọi người trong hội thoại đã chọn đều đưa được chữ tới trình AI, nên chỉ chọn hội thoại bạn tin; tin gửi đi vẫn cần bạn bấm Gửi. Lúc ChatDock khoá, tin được giữ lại đến khi mở khoá.")
                 .settingsFooter()
         }
         .disabled(!usable)
@@ -1554,6 +1555,8 @@ private struct MCPToolDoc: Identifiable {
               summary: "Chuyển sang tài khoản, đánh thức, cho ngủ, tải lại trang."),
         .init(names: "set_do_not_disturb · mark_notifications_read", method: "doNotDisturb.set",
               summary: "Bật/tắt Không làm phiền (1 giờ, đến 8:00 sáng, đến khi tắt); đánh dấu thông báo đã đọc trong hộp thư ChatDock."),
+        .init(names: "get_new_messages", method: "channel.next",
+              summary: "Tin mới của các hội thoại chọn ở mục Tin mới cho trình AI; mỗi lần gọi chỉ trả tin mới hơn lần trước, chờ được tới 50 giây khi chưa có tin."),
     ]
 
     static let examples = [
@@ -1562,6 +1565,7 @@ private struct MCPToolDoc: Identifiable {
         "Nhắn Lan trên Messenger: tối nay 7 giờ nhé.",
         "Bật Không làm phiền đến sáng mai.",
         "Tìm các thông báo có chữ “đơn hàng” hôm nay.",
+        "Nhóm Dự án có tin mới không? Có thì tóm tắt giúp tôi.",
     ]
 }
 

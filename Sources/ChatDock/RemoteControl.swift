@@ -13,7 +13,7 @@ final class RemoteControl {
 
     func handle(_ method: String, _ params: [String: Any]) async throws -> Any {
         guard let model else { throw ControlError("unavailable", "ChatDock đang đóng.") }
-        // chatdock-mcp polls for channel events every few seconds; only deliveries are worth noting.
+        // chatdock-mcp polls for new messages every few seconds; only deliveries are worth noting.
         let polling = method == "channel.next"
         if !polling { model.log.write("control", ["method": method]) }
         let account = (params["account"] as? String).flatMap { Self.match($0, in: visibleAccounts(model)) }
@@ -63,7 +63,7 @@ final class RemoteControl {
         "conversations.list": ("Xem danh sách hội thoại", .read),
         "messages.read": ("Đọc tin nhắn", .read),
         "messages.send": ("Gửi tin nhắn", .send),
-        "channel.next": ("Đẩy tin mới vào Claude Code", .read),
+        "channel.next": ("Tin mới cho trình AI", .read),
     ]
 
     nonisolated static func permissionError(_ method: String, _ settings: AppSettings) -> ControlError? {
@@ -79,7 +79,7 @@ final class RemoteControl {
             return ControlError("forbidden", "Bạn đã tắt quyền điều khiển ChatDock (mở, ngủ, tải lại tài khoản, Không làm phiền) cho trình AI.")
         default:
             if method == "channel.next", !settings.channelEnabled {
-                return ControlError("channel_off", "Chưa bật “Đẩy tin mới vào Claude Code” (ChatDock › Cài đặt › Trình AI (MCP)).")
+                return ControlError("channel_off", "Chưa bật “Tin mới cho trình AI” (ChatDock › Cài đặt › Trình AI (MCP)).")
             }
             return nil
         }
