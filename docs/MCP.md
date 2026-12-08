@@ -53,8 +53,8 @@ Cấu hình JSON dùng cho Claude, Cursor và đa số trình AI khác:
 }
 ```
 
-Trang Cài đặt có sẵn từng đoạn trên kèm nút **Chép**. Nếu ChatDock chưa mở, trình AI gọi tới thì
-ChatDock tự mở dưới nền.
+Trang Cài đặt có sẵn từng đoạn trên kèm nút **Chép**. Nếu ChatDock chưa mở mà công tắc đang bật,
+trình AI gọi tới thì ChatDock tự mở dưới nền.
 
 ## 3. Công cụ
 
@@ -65,11 +65,11 @@ ChatDock tự mở dưới nền.
 | `list_conversations` | đọc | `account`, `unread_only`, `limit`: hội thoại gần đây, tin cuối, số chưa đọc |
 | `read_messages` | đọc | `account`, `conversation`, `limit`: các tin mới nhất (`me`, `from`, `text`, `time`, `day`) |
 | `search_notifications` | đọc | `query`, `account`, `unread_only`, `limit`: tìm trong hộp thư thông báo (mọi dịch vụ) |
-| `send_message` | gửi | `account`, `conversation`, `text`: gửi sau khi bạn bấm Gửi |
+| `send_message` | gửi | `account`, `conversation`, `text` (tối đa 4000 ký tự, 200 dòng): gửi sau khi bạn bấm Gửi |
 | `open_account` | điều khiển | `account`, `bring_to_front`: chuyển sang tài khoản |
 | `wake_account`, `sleep_account`, `reload_account` | điều khiển | `account` |
 | `set_do_not_disturb` | điều khiển | `mode`: `off`, `one_hour`, `until_morning`, `on` |
-| `mark_notifications_read` | điều khiển | `ids` hoặc `account`, bỏ trống là tất cả |
+| `mark_notifications_read` | điều khiển | `ids` hoặc `account`, bỏ trống cả hai là tất cả; `ids` rỗng thì không đánh dấu gì |
 
 - `account` nhận tên tài khoản (không phân biệt hoa thường, có dấu hay không), id, 8 ký tự đầu của id,
   hoặc tên dịch vụ khi chỉ có một tài khoản của dịch vụ đó.
@@ -84,13 +84,17 @@ Thử nói với trình AI: “Tóm tắt các tin chưa đọc trên Zalo và T
 ## 4. An toàn và giới hạn
 
 - Tin gửi đi luôn qua hộp xác nhận nổi trên mọi cửa sổ, ghi rõ tài khoản, người nhận và nội dung.
-  Huỷ, Esc, đóng hộp hoặc không bấm trong 2 phút đều là không gửi; trình AI nhận `sent: false`.
+  Huỷ, đóng hộp, Esc (sau khi đã bấm vào hộp) hoặc không bấm trong 2 phút đều là không gửi; trình AI
+  nhận `sent: false`. Nếu trong lúc chờ bạn tắt quyền gửi, ẩn hay cho ngủ tài khoản thì tin cũng không đi.
 - `chatdock-mcp` nói chuyện với ChatDock qua `~/Library/Application Support/ChatDock/control.sock`
   (quyền 0600, chỉ tài khoản macOS của bạn) kèm mã trong `control-token`.
 - Nhật ký chẩn đoán chỉ ghi tên lệnh, số tin, độ dài, không ghi nội dung hay tên người.
 - Khi ChatDock đang khoá, trình AI không đọc hay gửi được tin.
 - Chỉ đọc được hội thoại đang có trong danh sách gần đây của trang và các tin trang đã tải. Mở một
   hội thoại để đọc sẽ đánh dấu đã đọc bên dịch vụ, như khi bạn mở bằng tay.
+- WhatsApp không có id hội thoại; khi hai hội thoại trùng tên, trình AI nhận lỗi `ambiguous` thay vì
+  đoán. Mở đúng hội thoại trong ChatDock rồi gọi `read_messages` không kèm `conversation` để đọc.
+- Tắt công tắc chính là đóng ngay socket và mọi kết nối đang mở; yêu cầu đang chạy bị từ chối.
 - Messenger không cho biết giờ của từng tin. Các dịch vụ khác (Discord, TikTok…) chỉ dùng được qua
   `search_notifications`.
 
@@ -100,6 +104,8 @@ Thử nói với trình AI: “Tóm tắt các tin chưa đọc trên Zalo và T
   - “Không kết nối được ChatDock…”: bật công tắc trong Cài đặt › Trình AI (MCP).
   - “Bạn đã tắt quyền…”: bật lại quyền tương ứng trong cùng trang.
 - Trình AI không thấy công cụ: kiểm tra đường dẫn lệnh và khởi động lại trình AI.
+- Khi chạy ChatDock với `-debugSupportDir /tmp/x` (hồ sơ thử), đặt biến môi trường
+  `CHATDOCK_SUPPORT_DIR=/tmp/x` cho `chatdock-mcp` để nó tìm đúng socket. Nút Kiểm tra kết nối tự làm việc này.
 - Tin không gửi được (`compose_failed`, `send_failed`): dịch vụ có thể đã đổi giao diện; bộ đọc/gửi
   của từng dịch vụ nằm trong `Sources/ChatDock/Messaging.swift`.
 

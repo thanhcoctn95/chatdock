@@ -1,31 +1,6 @@
+import ChatDockShared
 import Foundation
 import Network
-import Security
-
-/// The local socket chatdock-mcp talks to. Only this macOS user can open it (0600) and every
-/// request must carry the token stored next to it, so other users and web pages cannot reach it.
-///
-/// Wire format: one JSON object per line each way.
-/// Request `{"id": 1, "token": "…", "method": "accounts.list", "params": {…}}`,
-/// reply `{"id": 1, "result": …}` or `{"id": 1, "error": {"code": "…", "message": "…"}}`.
-enum ControlChannel {
-    static let socketName = "control.sock"
-    static let tokenName = "control-token"
-
-    /// Reads the token, creating it on first use.
-    static func token(in support: URL) -> String {
-        let url = support.appendingPathComponent(tokenName)
-        if let existing = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-           existing.count >= 32 {
-            return existing
-        }
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let token = bytes.map { String(format: "%02x", $0) }.joined()
-        FileManager.default.createFile(atPath: url.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600])
-        return token
-    }
-}
 
 /// One request from an AI assistant, as shown in Settings. Holds no message content.
 struct ControlActivity: Identifiable, Equatable {
@@ -49,6 +24,9 @@ struct ControlError: Error, Equatable {
     }
 }
 
+/// The local socket chatdock-mcp talks to (see `ControlChannel` for the wire format). Only this
+/// macOS user can open it and every request must carry the token, so other users and web pages
+/// cannot reach it.
 final class ControlServer: @unchecked Sendable {
     typealias Handler = @Sendable (_ method: String, _ params: [String: Any]) async throws -> Any
 
@@ -57,12 +35,30 @@ final class ControlServer: @unchecked Sendable {
     let socketPath: String
     private let token: Data
     private let handler: Handler
+    /// Called when the listener stops working after it started.
+    private let onFailure: @Sendable (String) -> Void
+    /// Owns `listener` and `clients`.
     private let queue = DispatchQueue(label: "vn.chatdock.control")
     private var listener: NWListener?
+    private var clients: [ObjectIdentifier: Client] = [:]
 
-    init(socketURL: URL, token: String, handler: @escaping Handler) {
+    /// Only touched on `queue`.
+    private final class Client: @unchecked Sendable {
+        let connection: NWConnection
+        /// Requests still running plus replies not yet handed to the socket.
+        var pending = 0
+        /// The peer has closed its side and will send nothing more.
+        var finished = false
+
+        init(_ connection: NWConnection) {
+            self.connection = connection
+        }
+    }
+
+    init(socketURL: URL, token: String, onFailure: @escaping @Sendable (String) -> Void = { _ in }, handler: @escaping Handler) {
         socketPath = socketURL.path
         self.token = Data(token.utf8)
+        self.onFailure = onFailure
         self.handler = handler
     }
 
@@ -74,75 +70,109 @@ final class ControlServer: @unchecked Sendable {
         parameters.requiredLocalEndpoint = .unix(path: socketPath)
         let listener = try NWListener(using: parameters)
         let path = socketPath
+        let onFailure = onFailure
         listener.stateUpdateHandler = { state in
-            if case .ready = state { chmod(path, 0o600) }
+            switch state {
+            case .ready: chmod(path, 0o600)
+            case .failed(let error): onFailure(String(describing: error))
+            default: break
+            }
         }
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-        self.listener = listener
+        queue.sync { self.listener = listener }
         listener.start(queue: queue)
     }
 
+    /// Closes the socket and every open connection; requests already running cannot reply.
     func stop() {
-        listener?.cancel()
-        listener = nil
+        queue.sync {
+            listener?.cancel()
+            listener = nil
+            for client in clients.values { client.connection.cancel() }
+            clients.removeAll()
+        }
         unlink(socketPath)
     }
 
     private func accept(_ connection: NWConnection) {
+        let client = Client(connection)
+        let key = ObjectIdentifier(connection)
+        clients[key] = client
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed:
+                connection.cancel()
+            case .cancelled:
+                connection.stateUpdateHandler = nil
+                self?.clients[key] = nil
+            default: break
+            }
+        }
         connection.start(queue: queue)
-        receive(on: connection, buffer: Data())
+        receive(client, buffer: Data())
     }
 
-    private func receive(on connection: NWConnection, buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
+    private func receive(_ client: Client, buffer: Data) {
+        client.connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
             guard let self else { return }
             var buffer = buffer
             if let data { buffer.append(data) }
             while let newline = buffer.firstIndex(of: 0x0A) {
                 let line = Data(buffer[buffer.startIndex..<newline])
                 buffer = Data(buffer[buffer.index(after: newline)...])
-                if !line.isEmpty { self.handle(line, on: connection) }
+                if !line.isEmpty { self.handle(line, from: client) }
             }
             if error != nil || buffer.count > Self.maxLineBytes {
-                connection.cancel()
+                client.connection.cancel()
                 return
             }
-            // A client that half-closes still gets its replies; it just cannot send more.
-            if complete { return }
-            self.receive(on: connection, buffer: buffer)
+            if complete {
+                // A client that half-closes still gets its replies; the connection closes after the last one.
+                client.finished = true
+                self.closeIfDone(client)
+                return
+            }
+            self.receive(client, buffer: buffer)
         }
     }
 
-    private func handle(_ line: Data, on connection: NWConnection) {
+    private func handle(_ line: Data, from client: Client) {
         guard let request = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
-            send(["id": NSNull(), "error": Self.describe(ControlError("bad_request", "Yêu cầu không phải JSON."))], on: connection)
+            reply(["id": NSNull(), "error": Self.describe(ControlError("bad_request", "Yêu cầu không phải JSON."))], to: client)
             return
         }
         let id = request["id"] ?? NSNull()
         guard Self.constantTimeEqual(Data(((request["token"] as? String) ?? "").utf8), token) else {
-            send(["id": id, "error": Self.describe(ControlError("unauthorized", "Sai mã truy cập ChatDock."))], on: connection)
+            reply(["id": id, "error": Self.describe(ControlError("unauthorized", "Sai mã truy cập ChatDock."))], to: client)
             return
         }
         guard let method = request["method"] as? String else {
-            send(["id": id, "error": Self.describe(ControlError("bad_request", "Thiếu method."))], on: connection)
+            reply(["id": id, "error": Self.describe(ControlError("bad_request", "Thiếu method."))], to: client)
             return
         }
         let params = request["params"] as? [String: Any] ?? [:]
         let handler = handler
+        client.pending += 1
         Task {
-            var reply: [String: Any] = ["id": id]
+            var result: [String: Any] = ["id": id]
             do {
-                reply["result"] = try await handler(method, params)
+                result["result"] = try await handler(method, params)
             } catch let error as ControlError {
-                reply["error"] = Self.describe(error)
+                result["error"] = Self.describe(error)
             } catch {
-                reply["error"] = Self.describe(ControlError("internal", error.localizedDescription))
+                result["error"] = Self.describe(ControlError("internal", error.localizedDescription))
             }
-            self.send(reply, on: connection)
+            let reply = result
+            self.queue.async {
+                self.reply(reply, to: client)
+                client.pending -= 1
+                self.closeIfDone(client)
+            }
         }
     }
 
-    private func send(_ object: [String: Any], on connection: NWConnection) {
+    /// Runs on `queue`.
+    private func reply(_ object: [String: Any], to client: Client) {
         var data: Data
         if JSONSerialization.isValidJSONObject(object),
            let encoded = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) {
@@ -152,7 +182,15 @@ final class ControlServer: @unchecked Sendable {
             data = (try? JSONSerialization.data(withJSONObject: fallback)) ?? Data("{}".utf8)
         }
         data.append(0x0A)
-        connection.send(content: data, completion: .contentProcessed { _ in })
+        client.pending += 1
+        client.connection.send(content: data, completion: .contentProcessed { [weak self] _ in
+            client.pending -= 1
+            self?.closeIfDone(client)
+        })
+    }
+
+    private func closeIfDone(_ client: Client) {
+        if client.finished && client.pending == 0 { client.connection.cancel() }
     }
 
     private static func describe(_ error: ControlError) -> [String: Any] {

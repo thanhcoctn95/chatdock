@@ -1,3 +1,4 @@
+import ChatDockShared
 import Foundation
 import SwiftUI
 
@@ -57,6 +58,8 @@ struct ServiceDefinition: Identifiable, Hashable {
     /// WebKit pauses them for occluded windows, and Zalo never gets past its loading screen
     /// without them (it also reloads itself when idle, so it would sit there until opened).
     var keepsRenderingWhenCovered = false
+    /// AI assistants can list conversations, read and send here; `Messaging.script` has an adapter for it.
+    var supportsMessaging = false
 
     var colors: [Color] { gradient.map(Color.init(hex:)) }
     var isCustom: Bool { id == ServiceCatalog.customID }
@@ -92,13 +95,13 @@ enum ServiceCatalog {
             hideByText: [TextHideRule(selector: ".system-banner__container", pattern: "Zalo PC|Zalo for desktop|Zalo cho máy tính")],
             autoClick: [TextClickRule(selector: ".z--btn--v2, button", pattern: "^\\s*kích hoạt\\s*$")],
             staleStorageKeys: ["sh_singleton_web_app"],
-            keepsRenderingWhenCovered: true
+            keepsRenderingWhenCovered: true, supportsMessaging: true
         ),
         ServiceDefinition(
             id: "messenger", name: "Messenger", subtitle: "facebook.com/messages",
             url: "https://www.facebook.com/messages/", symbol: "bubble.left.fill",
             gradient: [0x00B2FF, 0x9B36FF], domains: meta, probe: .messenger, group: .popular,
-            keywords: "facebook fb mess"
+            keywords: "facebook fb mess", supportsMessaging: true
         ),
         ServiceDefinition(
             id: "instagram", name: "Instagram", subtitle: "Tin nhắn Instagram",
@@ -114,12 +117,14 @@ enum ServiceCatalog {
         ServiceDefinition(
             id: "whatsapp", name: "WhatsApp", subtitle: "web.whatsapp.com", url: "https://web.whatsapp.com/",
             symbol: "phone.bubble.fill", gradient: [0x5FFC7B, 0x1EA951],
-            domains: ["whatsapp.com", "whatsapp.net"], probe: .whatsapp, group: .popular, iconPlate: true
+            domains: ["whatsapp.com", "whatsapp.net"], probe: .whatsapp, group: .popular, iconPlate: true,
+            supportsMessaging: true
         ),
         ServiceDefinition(
             id: "telegram", name: "Telegram", subtitle: "web.telegram.org", url: "https://web.telegram.org/a/",
             symbol: "paperplane.fill", gradient: [0x37BBFE, 0x007DBB],
-            domains: ["telegram.org", "t.me"], probe: .telegram, group: .popular
+            domains: ["telegram.org", "t.me"], probe: .telegram, group: .popular,
+            supportsMessaging: true
         ),
 
         // Selling
@@ -812,12 +817,11 @@ struct AppPaths {
     var diagnostics: URL { support.appendingPathComponent("diagnostics.jsonl") }
 
     init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // `-debugSupportDir /tmp/x` runs QA against a throwaway profile instead of the real one.
         if let debug = UserDefaults.standard.string(forKey: "debugSupportDir"), !debug.isEmpty {
             support = URL(fileURLWithPath: debug, isDirectory: true)
         } else {
-            support = base.appendingPathComponent("ChatDock", isDirectory: true)
+            support = ControlChannel.defaultSupportDirectory
         }
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
     }

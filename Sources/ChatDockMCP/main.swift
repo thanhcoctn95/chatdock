@@ -1,11 +1,12 @@
 import AppKit
+import ChatDockShared
 import Foundation
 
 // chatdock-mcp: a Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0).
 // Any MCP client can start it; it forwards tool calls to the running ChatDock app through the
 // app's private control socket.
 
-let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
 let supportedProtocols = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 // MARK: Output
@@ -18,10 +19,6 @@ func emit(_ object: [String: Any]) {
     outputLock.lock()
     FileHandle.standardOutput.write(data)
     outputLock.unlock()
-}
-
-func log(_ message: String) {
-    FileHandle.standardError.write(Data("chatdock-mcp: \(message)\n".utf8))
 }
 
 // MARK: Tools
@@ -77,7 +74,7 @@ let tools: [Tool] = [
          ],
          required: [], readOnly: true, rename: ["unread_only": "unreadOnly"]),
     Tool(name: "mark_notifications_read", method: "notifications.markRead",
-         description: "Mark notifications in ChatDock's inbox as read: given ids, all of one account, or all when neither is given. Does not affect the chat service itself.",
+         description: "Mark notifications in ChatDock's inbox as read: given ids, all of one account, or all when neither is given (an empty ids list marks nothing). Does not affect the chat service itself.",
          properties: [
             "ids": ["type": "array", "items": ["type": "integer"], "description": "Notification ids from search_notifications."],
             "account": accountProperty,
@@ -100,7 +97,7 @@ let tools: [Tool] = [
          ],
          required: ["account"], readOnly: true),
     Tool(name: "send_message", method: "messages.send",
-         description: "Send a text message in a conversation (Zalo, Telegram, Messenger, WhatsApp). ChatDock first shows the user a confirmation dialog with the recipient and the exact text; nothing is sent unless the user clicks Send within 2 minutes. Returns sent=false if the user cancels. Plain text only, up to 4000 characters; line breaks are kept.",
+         description: "Send a text message in a conversation (Zalo, Telegram, Messenger, WhatsApp). ChatDock first shows the user a confirmation dialog with the recipient and the exact text; nothing is sent unless the user clicks Send within 2 minutes. Returns sent=false if the user cancels. Plain text only, up to 4000 characters and 200 lines; line breaks are kept.",
          properties: [
             "account": accountProperty,
             "conversation": ["type": "string", "description": "Conversation id or name from list_conversations (\"saved\" / \"cloud\" for the user's own notes)."],
@@ -134,13 +131,12 @@ enum ControlFailure: Error {
 }
 
 let supportDirectory: URL = {
-    if let custom = ProcessInfo.processInfo.environment["CHATDOCK_SUPPORT_DIR"], !custom.isEmpty {
+    if let custom = ProcessInfo.processInfo.environment[ControlChannel.supportDirectoryVariable], !custom.isEmpty {
         return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath)
     }
-    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ChatDock")
+    return ControlChannel.defaultSupportDirectory
 }()
 
-let appBundleID = "vn.chatdock.ChatDock"
 let notReachable = "Không kết nối được ChatDock. Mở ChatDock và bật Cài đặt › Trình AI (MCP) › “Cho phép trình AI điều khiển ChatDock”."
 
 func connectSocket(_ path: String) -> Int32? {
@@ -166,16 +162,20 @@ func connectSocket(_ path: String) -> Int32? {
 
 /// Connects to the app, starting it in the background when it is not running.
 func openConnection() throws -> Int32 {
-    let path = supportDirectory.appendingPathComponent("control.sock").path
+    let path = supportDirectory.appendingPathComponent(ControlChannel.socketName).path
     if let fd = connectSocket(path) { return fd }
-    let running = !NSRunningApplication.runningApplications(withBundleIdentifier: appBundleID).isEmpty
+    let running = !NSRunningApplication.runningApplications(withBundleIdentifier: ControlChannel.appBundleID).isEmpty
     if running { throw ControlFailure.unavailable(notReachable) }
-    guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleID) != nil else {
+    // No token means AI control is off, and starting ChatDock would not open the socket.
+    guard FileManager.default.fileExists(atPath: supportDirectory.appendingPathComponent(ControlChannel.tokenName).path) else {
+        throw ControlFailure.unavailable(notReachable)
+    }
+    guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: ControlChannel.appBundleID) != nil else {
         throw ControlFailure.unavailable("Chưa cài ChatDock trên máy này.")
     }
     let launcher = Process()
     launcher.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    launcher.arguments = ["-g", "-b", appBundleID]
+    launcher.arguments = ["-g", "-b", ControlChannel.appBundleID]
     try? launcher.run()
     launcher.waitUntilExit()
     let deadline = Date().addingTimeInterval(30)
@@ -187,7 +187,7 @@ func openConnection() throws -> Int32 {
 }
 
 func readToken() throws -> String {
-    let url = supportDirectory.appendingPathComponent("control-token")
+    let url = supportDirectory.appendingPathComponent(ControlChannel.tokenName)
     guard let token = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
         throw ControlFailure.unavailable(notReachable)
     }
@@ -269,7 +269,9 @@ func callTool(_ name: String, _ arguments: [String: Any], progressToken: Any?) -
     }
     defer { ticker?.cancel() }
     do {
-        let result = try control(tool.method, params, timeout: isSend ? 200 : 90)
+        // Longer than the app can take for a send (waking the page, opening the conversation, the
+        // 2-minute confirmation, typing), so a late answer is never reported as a failure.
+        let result = try control(tool.method, params, timeout: isSend ? 420 : 90)
         return toolResult(pretty(result))
     } catch ControlFailure.unavailable(let message) {
         return toolResult(message, isError: true)

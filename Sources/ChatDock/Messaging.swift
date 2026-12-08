@@ -7,10 +7,6 @@ import WebKit
 /// see nor alter it) with `op` and `args`, and returns plain JSON. Each service has an adapter
 /// that knows its conversation list, open conversation, message list and composer.
 enum Messaging {
-    static let services: Set<String> = ["zalo", "telegram", "messenger", "whatsapp"]
-
-    static func supports(_ serviceID: String) -> Bool { services.contains(serviceID) }
-
     enum Op: String {
         case list, open, read, compose, submit, clear, current
     }
@@ -405,8 +401,10 @@ enum Messaging {
     const find = (args) => {
       const rows = adapter.rows();
       if (args.id) {
-        const byId = rows.find((row) => String(row.id) === String(args.id));
-        if (byId) return byId;
+        // WhatsApp has no ids in its markup, so a row's id is its name and can repeat.
+        const byId = rows.filter((row) => String(row.id) === String(args.id));
+        if (byId.length > 1) fail('ambiguous', `Có ${byId.length} hội thoại cùng tên "${args.id}" nên ChatDock không biết chọn cái nào.`);
+        if (byId.length === 1) return byId[0];
       }
       const wanted = fold(args.name || args.id || '');
       if (!wanted) return null;
@@ -421,6 +419,13 @@ enum Messaging {
     const composerText = (input) => plain(input).replace(/\u200b/g, '').trim();
     /// Text compared loosely (case, accents, spacing, blank lines) but keeping line breaks.
     const shape = (s) => String(s || '').split('\n').map(fold).filter(Boolean).join('\n');
+    /// The last few messages on screen, to notice when another conversation's messages replace them.
+    const recent = () => {
+      try {
+        const last = adapter.messages().slice(-5);
+        return last.length ? JSON.stringify(last.map((m) => [m.id, m.text])) : '';
+      } catch (_) { return ''; }
+    };
     const field = () => document.querySelector(adapter.input);
     const composer = async () => {
       if (adapter.composer) return adapter.composer();
@@ -468,19 +473,24 @@ enum Messaging {
         case 'current':
           return { conversation: adapter.current() };
         case 'open': {
+          // Telegram's own chat goes by aliases, checked before names so "me" never opens "Mẹ".
+          if (service === 'telegram' && /^(saved|self|me)$/i.test(String(args.id || args.name || '').trim())) {
+            const self = adapter.selfId();
+            if (!self) fail('not_found', 'Không mở được Tin nhắn đã lưu.');
+            args = { id: self };
+          }
           const current = adapter.current();
           if (current && (String(current.id) === String(args.id) || (!args.id && fold(current.name) === fold(args.name)))) {
-            return { conversation: current, alreadyOpen: true };
+            const twins = adapter.rows().filter((row) => String(row.id) === String(current.id)).length;
+            if (twins < 2) return { conversation: current, alreadyOpen: true };
           }
-          let row = null;
           await waitFor(() => adapter.rows().length > 0, 15000);
-          row = find(args);
+          const row = find(args);
+          const before = recent();
           if (row) {
             press(row.target);
-          } else if (service === 'telegram' && /^(saved|self|me)$/i.test(String(args.id || '')) || (service === 'telegram' && args.id && String(args.id) === adapter.selfId())) {
-            const self = adapter.selfId();
-            if (!self || !(await adapter.openSaved())) fail('not_found', 'Không mở được Tin nhắn đã lưu.');
-            args = { id: self };
+          } else if (service === 'telegram' && args.id && String(args.id) === adapter.selfId()) {
+            if (!(await adapter.openSaved())) fail('not_found', 'Không mở được Tin nhắn đã lưu.');
           } else {
             fail('not_found', `Không thấy hội thoại "${args.name || args.id}" trong danh sách đang hiện. Chỉ mở được hội thoại có trong danh sách gần đây.`);
           }
@@ -490,6 +500,8 @@ enum Messaging {
             return now && String(now.id) === String(wantedId) ? now : null;
           }, 10000);
           if (!opened) fail('open_failed', 'Không mở được hội thoại.');
+          // The header or URL can change before the new messages replace the old ones.
+          if (before) await waitFor(() => recent() !== before, 4000);
           await sleep(600);
           return { conversation: opened };
         }
@@ -556,6 +568,8 @@ enum Messaging {
           return { conversation: current, sent: true, via: button ? 'button' : 'enter' };
         }
         case 'clear': {
+          const current = adapter.current();
+          if (args.expectId && (!current || String(current.id) !== String(args.expectId))) return { cleared: false, skipped: true };
           if (await composer()) {
             empty(field());
             await sleep(200);

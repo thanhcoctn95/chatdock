@@ -14,39 +14,47 @@ final class RemoteControl {
     func handle(_ method: String, _ params: [String: Any]) async throws -> Any {
         guard let model else { throw ControlError("unavailable", "ChatDock đang đóng.") }
         model.log.write("control", ["method": method])
-        guard !method.hasPrefix("debug.") else { return try await perform(method, params, model) }
         let account = (params["account"] as? String).flatMap { Self.match($0, in: visibleAccounts(model)) }
-        let action = Self.actionNames[method] ?? method
+        let action = Self.methods[method]?.label ?? method
         do {
-            try checkPermission(method, model)
+            if let error = Self.permissionError(method, model.settings) { throw error }
             let result = try await perform(method, params, model)
             model.recordControl(ControlActivity(
                 action: action, account: account?.name, detail: Self.conversationName(result), outcome: Self.outcome(method, result), ok: true
             ))
             return result
-        } catch let error as ControlError {
-            model.recordControl(ControlActivity(action: action, account: account?.name, detail: nil, outcome: error.message, ok: false))
+        } catch {
+            let message = (error as? ControlError)?.message ?? error.localizedDescription
+            model.recordControl(ControlActivity(action: action, account: account?.name, detail: nil, outcome: message, ok: false))
             throw error
         }
     }
 
-    // MARK: Permissions
+    // MARK: Methods and permissions
 
     enum Permission { case read, send, manage }
 
-    nonisolated static let permissions: [String: Permission] = [
-        "notifications.search": .read, "conversations.list": .read, "messages.read": .read,
-        "messages.send": .send,
-        "account.open": .manage, "account.wake": .manage, "account.sleep": .manage, "account.reload": .manage,
-        "doNotDisturb.set": .manage, "notifications.markRead": .manage,
+    /// Every method with its name in the activity list and the permission it needs (none: always allowed).
+    nonisolated static let methods: [String: (label: String, permission: Permission?)] = [
+        "status": ("Xem trạng thái", nil),
+        "accounts.list": ("Xem danh sách tài khoản", nil),
+        "account.open": ("Mở tài khoản", .manage),
+        "account.wake": ("Đánh thức tài khoản", .manage),
+        "account.sleep": ("Cho tài khoản ngủ", .manage),
+        "account.reload": ("Tải lại tài khoản", .manage),
+        "doNotDisturb.set": ("Đổi Không làm phiền", .manage),
+        "notifications.search": ("Tìm thông báo", .read),
+        "notifications.markRead": ("Đánh dấu thông báo đã đọc", .manage),
+        "conversations.list": ("Xem danh sách hội thoại", .read),
+        "messages.read": ("Đọc tin nhắn", .read),
+        "messages.send": ("Gửi tin nhắn", .send),
     ]
 
-    private func checkPermission(_ method: String, _ model: AppModel) throws {
-        if let error = Self.permissionError(method, model.settings) { throw error }
-    }
-
     nonisolated static func permissionError(_ method: String, _ settings: AppSettings) -> ControlError? {
-        switch permissions[method] {
+        guard settings.allowControl else {
+            return ControlError("forbidden", "Bạn đã tắt “Cho phép trình AI điều khiển ChatDock” (Cài đặt › Trình AI (MCP)).")
+        }
+        switch methods[method]?.permission {
         case .read where !settings.controlReadMessages:
             return ControlError("forbidden", "Bạn đã tắt quyền đọc tin nhắn và thông báo cho trình AI (ChatDock › Cài đặt › Trình AI (MCP)).")
         case .send where !settings.controlSendMessages:
@@ -68,14 +76,6 @@ final class RemoteControl {
 
     // MARK: Activity
 
-    static let actionNames: [String: String] = [
-        "status": "Xem trạng thái", "accounts.list": "Xem danh sách tài khoản",
-        "account.open": "Mở tài khoản", "account.wake": "Đánh thức tài khoản", "account.sleep": "Cho tài khoản ngủ",
-        "account.reload": "Tải lại tài khoản", "doNotDisturb.set": "Đổi Không làm phiền",
-        "notifications.search": "Tìm thông báo", "notifications.markRead": "Đánh dấu thông báo đã đọc",
-        "conversations.list": "Xem danh sách hội thoại", "messages.read": "Đọc tin nhắn", "messages.send": "Gửi tin nhắn",
-    ]
-
     private static func conversationName(_ result: Any) -> String? {
         ((result as? [String: Any])?["conversation"] as? [String: Any])?["name"] as? String
     }
@@ -93,7 +93,7 @@ final class RemoteControl {
         }
     }
 
-    // MARK: Methods
+    // MARK: Perform
 
     private func perform(_ method: String, _ params: [String: Any], _ model: AppModel) async throws -> Any {
         switch method {
@@ -111,8 +111,8 @@ final class RemoteControl {
             return describe(account, in: model)
         case "account.sleep":
             let account = try resolve(params["account"], in: model)
-            if let session = model.session(for: account.id), session.isBusy {
-                throw ControlError("busy", "\(account.name) đang gọi hoặc đang tải tệp nên không cho ngủ.")
+            if let session = model.session(for: account.id), session.isBusy || session.isControlled {
+                throw ControlError("busy", "\(account.name) đang gọi, đang tải tệp hoặc đang có thao tác khác nên không cho ngủ.")
             }
             model.sleep(account.id)
             return describe(account, in: model)
@@ -132,26 +132,10 @@ final class RemoteControl {
             return status(model)
         case "notifications.search":
             try checkUnlocked(model)
-            return searchNotifications(params, in: model)
+            return try searchNotifications(params, in: model)
         case "notifications.markRead":
-            let hidden = model.settings.controlHiddenAccounts
-            if let account = params["account"], !(account is NSNull) {
-                let account = try resolve(account, in: model)
-                model.inbox.markRead(account: account.id)
-            } else if let ids = params["ids"] as? [NSNumber], !ids.isEmpty {
-                var allowed = Set(ids.map(\.int64Value))
-                if !hidden.isEmpty {
-                    let visible = model.inbox.list(search: "", unreadOnly: false, limit: 5000).filter { !hidden.contains($0.accountID) }
-                    allowed.formIntersection(visible.map(\.id))
-                }
-                for id in allowed { model.inbox.markRead(id: id) }
-            } else if hidden.isEmpty {
-                model.inbox.markAllRead()
-            } else {
-                for account in visibleAccounts(model) { model.inbox.markRead(account: account.id) }
-            }
-            model.refreshInbox()
-            return ["inboxUnread": model.inboxUnread]
+            markRead(try Self.markReadTarget(params) { try resolve($0, in: model) }, in: model)
+            return ["inboxUnread": inboxUnread(model)]
         case "conversations.list":
             let account = try resolve(params["account"], in: model)
             let session = try await prepare(account, in: model)
@@ -162,6 +146,9 @@ final class RemoteControl {
                                             args: ["limit": limit, "unreadOnly": params["unreadOnly"] as? Bool ?? false, "wait": true],
                                             in: session.webView)
                 }
+            }
+            guard result["ready"] as? Bool != false else {
+                throw ControlError("not_ready", "Trang \(account.name) chưa hiện danh sách hội thoại (đang tải hoặc chưa đăng nhập).")
             }
             return ["account": account.name, "conversations": result["conversations"] ?? [], "note": Self.listNote]
         case "messages.read":
@@ -185,6 +172,9 @@ final class RemoteControl {
             let text = (params["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw ControlError("bad_request", "Nội dung tin nhắn đang trống.") }
             guard text.count <= 4000 else { throw ControlError("bad_request", "Tin nhắn dài quá 4000 ký tự.") }
+            guard text.split(separator: "\n", omittingEmptySubsequences: false).count <= 200 else {
+                throw ControlError("bad_request", "Tin nhắn dài quá 200 dòng.")
+            }
             let conversation = (params["conversation"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !conversation.isEmpty else { throw ControlError("bad_request", "Thiếu hội thoại cần gửi tới.") }
             let session = try await prepare(account, in: model)
@@ -193,30 +183,96 @@ final class RemoteControl {
                     try await send(text, to: conversation, account: account, session: session, model: model)
                 }
             }
-        case "debug.messaging":
-            // Runs one raw page operation (compose/clear included) without the confirmation; development only.
-            guard UserDefaults.standard.bool(forKey: "debugControlEval") else { throw ControlError("unknown_method", method) }
-            let account = try resolve(params["account"], in: model)
-            let session = try await prepare(account, in: model)
-            guard let op = Messaging.Op(rawValue: params["op"] as? String ?? ""), op != .submit else {
-                throw ControlError("bad_request", "op không hợp lệ.")
-            }
-            return try await session.keepingRendering {
-                try await Messaging.run(op, service: account.service.id, args: params["args"] as? [String: Any] ?? [:], in: session.webView)
-            }
-        case "debug.eval":
-            // Development aid only, off unless `defaults write vn.chatdock.ChatDock debugControlEval -bool YES`.
-            guard UserDefaults.standard.bool(forKey: "debugControlEval") else { throw ControlError("unknown_method", method) }
-            let account = try resolve(params["account"], in: model)
-            guard let session = model.session(for: account.id) else { throw ControlError("asleep", "\(account.name) đang ngủ.") }
-            let world: WKContentWorld = params["world"] as? String == "page" ? .page : .defaultClient
-            let result = try await session.keepingRendering {
-                try await session.webView.callAsyncJavaScript(params["js"] as? String ?? "", arguments: [:], in: nil, contentWorld: world)
-            }
-            return ["result": Self.jsonSafe(result)]
         default:
             throw ControlError("unknown_method", "Không có lệnh \(method).")
         }
+    }
+
+    // MARK: Notifications
+
+    enum MarkReadTarget: Equatable {
+        case all
+        case account(UUID)
+        case ids(Set<Int64>)
+    }
+
+    /// `account` wins, then `ids` (an empty list marks nothing), and neither means everything visible.
+    nonisolated static func markReadTarget(_ params: [String: Any], resolve: (Any) throws -> Account) throws -> MarkReadTarget {
+        if let account = params["account"], !(account is NSNull) {
+            return .account(try resolve(account).id)
+        }
+        guard let raw = params["ids"], !(raw is NSNull) else { return .all }
+        guard let list = raw as? [Any] else { throw ControlError("bad_request", "ids phải là danh sách số.") }
+        var ids = Set<Int64>()
+        for value in list {
+            if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+                ids.insert(number.int64Value)
+            } else if let text = value as? String, let number = Int64(text) {
+                ids.insert(number)
+            } else {
+                throw ControlError("bad_request", "ids phải là danh sách số.")
+            }
+        }
+        return .ids(ids)
+    }
+
+    private func markRead(_ target: MarkReadTarget, in model: AppModel) {
+        let hidden = model.settings.controlHiddenAccounts
+        switch target {
+        case .account(let id):
+            model.inbox.markRead(account: id)
+        case .ids(var ids):
+            guard !ids.isEmpty else { return }
+            if !hidden.isEmpty {
+                let visible = model.inbox.list(search: "", unreadOnly: false, limit: 5000).filter { !hidden.contains($0.accountID) }
+                ids.formIntersection(visible.map(\.id))
+            }
+            for id in ids { model.inbox.markRead(id: id) }
+        case .all:
+            if hidden.isEmpty {
+                model.inbox.markAllRead()
+            } else {
+                for account in visibleAccounts(model) { model.inbox.markRead(account: account.id) }
+            }
+        }
+        model.refreshInbox()
+    }
+
+    /// Unread inbox entries of the accounts AI assistants may see.
+    private func inboxUnread(_ model: AppModel) -> Int {
+        let hidden = model.settings.controlHiddenAccounts
+        guard !hidden.isEmpty else { return model.inboxUnread }
+        return model.inbox.list(search: "", unreadOnly: true, limit: 10000).filter { !hidden.contains($0.accountID) }.count
+    }
+
+    private func searchNotifications(_ params: [String: Any], in model: AppModel) throws -> [[String: Any]] {
+        let limit = min(max((params["limit"] as? NSNumber)?.intValue ?? 20, 1), 200)
+        var accountID: UUID?
+        if let account = params["account"], !(account is NSNull), !((account as? String) ?? "x").trimmingCharacters(in: .whitespaces).isEmpty {
+            accountID = try resolve(account, in: model).id
+        }
+        let hidden = model.settings.controlHiddenAccounts
+        let entries = model.inbox.list(
+            search: params["query"] as? String ?? "",
+            unreadOnly: params["unreadOnly"] as? Bool ?? false,
+            limit: accountID == nil && hidden.isEmpty ? limit : 2000
+        )
+        let names = Dictionary(model.accounts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        return entries
+            .filter { !hidden.contains($0.accountID) && (accountID == nil || $0.accountID == accountID) }
+            .prefix(limit)
+            .map { entry in
+                [
+                    "id": entry.id,
+                    "account": names[entry.accountID] ?? entry.accountID.uuidString,
+                    "accountId": entry.accountID.uuidString,
+                    "service": entry.serviceID,
+                    "time": Self.iso(entry.time),
+                    "title": entry.title,
+                    "body": entry.body,
+                    "read": entry.isRead,
+                ]
+            }
     }
 
     // MARK: Messaging
@@ -238,7 +294,7 @@ final class RemoteControl {
     /// The account's page, woken and loaded if it was asleep.
     private func prepare(_ account: Account, in model: AppModel) async throws -> WebSession {
         try checkUnlocked(model)
-        guard Messaging.supports(account.service.id) else {
+        guard account.service.supportsMessaging else {
             throw ControlError("unsupported", "\(account.service.name) chưa hỗ trợ đọc/gửi tin (chỉ Zalo, Telegram, Messenger, WhatsApp).")
         }
         if model.session(for: account.id) == nil {
@@ -267,6 +323,12 @@ final class RemoteControl {
             model.log.write("control.send.cancelled", ["account": account.id.uuidString])
             return ["sent": false, "account": account.name, "conversation": target, "reason": "Người dùng đã huỷ hoặc không xác nhận trong 2 phút."]
         }
+        // Settings, the account or its page may have changed while the dialog was open.
+        if let error = Self.permissionError("messages.send", model.settings) { throw error }
+        guard visibleAccounts(model).contains(where: { $0.id == account.id }), model.session(for: account.id) === session else {
+            throw ControlError("asleep", "\(account.name) đã bị ẩn, cho ngủ hoặc xoá trong lúc chờ xác nhận nên tin chưa được gửi.")
+        }
+        try checkUnlocked(model)
         // The user may have switched conversations in the page while the dialog was open.
         _ = try await Messaging.run(.open, service: service, args: ["id": id, "name": name], in: session.webView)
         do {
@@ -275,7 +337,8 @@ final class RemoteControl {
             model.log.write("control.send.done", ["account": account.id.uuidString, "via": result["via"] as? String ?? ""])
             return ["sent": true, "account": account.name, "conversation": target]
         } catch {
-            _ = try? await Messaging.run(.clear, service: service, in: session.webView)
+            // Only the target's composer: the user may be typing in another conversation by now.
+            _ = try? await Messaging.run(.clear, service: service, args: ["expectId": id], in: session.webView)
             model.log.write("control.send.failed", ["account": account.id.uuidString, "error": (error as? ControlError)?.code ?? "error"])
             throw error
         }
@@ -292,7 +355,7 @@ final class RemoteControl {
             "doNotDisturb": model.settings.doNotDisturb,
             "quietHoursNow": model.quietNow,
             "totalUnread": visible.filter { $0.showBadge && !model.focusHidden.contains($0.id) }.reduce(0) { $0 + (model.unread[$1.id] ?? 0) },
-            "inboxUnread": model.inboxUnread,
+            "inboxUnread": inboxUnread(model),
             "accounts": visible.count,
             "awakeAccounts": visible.filter { model.awake.contains($0.id) }.count,
             "permissions": [
@@ -301,7 +364,7 @@ final class RemoteControl {
                 "manageApp": model.settings.controlManageApp,
             ],
             "focusSchedulesActive": model.activeFocusSchedules.map(\.name),
-            "hiddenByFocus": model.focusHidden.count,
+            "hiddenByFocus": visible.filter { model.focusHidden.contains($0.id) }.count,
         ]
         if let until = model.settings.doNotDisturbUntil { result["doNotDisturbUntil"] = Self.iso(until) }
         if let selected = model.selectedAccount, visible.contains(where: { $0.id == selected.id }) { result["selectedAccount"] = selected.name }
@@ -321,37 +384,10 @@ final class RemoteControl {
             "sleepPolicy": account.sleepPolicy.rawValue,
             "notificationsEnabled": account.notificationsEnabled,
             "hiddenByFocus": model.focusHidden.contains(account.id),
-            "messaging": Messaging.supports(account.service.id),
+            "messaging": account.service.supportsMessaging,
         ]
         if let workspace = model.workspace(account.workspaceID) { result["workspace"] = workspace.name }
         return result
-    }
-
-    private func searchNotifications(_ params: [String: Any], in model: AppModel) -> [[String: Any]] {
-        let limit = min(max((params["limit"] as? NSNumber)?.intValue ?? 20, 1), 200)
-        let accountID = (try? resolve(params["account"], in: model))?.id
-        let entries = model.inbox.list(
-            search: params["query"] as? String ?? "",
-            unreadOnly: params["unreadOnly"] as? Bool ?? false,
-            limit: accountID == nil && model.settings.controlHiddenAccounts.isEmpty ? limit : 2000
-        )
-        let names = Dictionary(model.accounts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let hidden = model.settings.controlHiddenAccounts
-        return entries
-            .filter { !hidden.contains($0.accountID) && (accountID == nil || $0.accountID == accountID) }
-            .prefix(limit)
-            .map { entry in
-                [
-                    "id": entry.id,
-                    "account": names[entry.accountID] ?? entry.accountID.uuidString,
-                    "accountId": entry.accountID.uuidString,
-                    "service": entry.serviceID,
-                    "time": Self.iso(entry.time),
-                    "title": entry.title,
-                    "body": entry.body,
-                    "read": entry.isRead,
-                ]
-            }
     }
 
     private func checkUnlocked(_ model: AppModel) throws {
@@ -383,15 +419,6 @@ final class RemoteControl {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = .current
         return formatter.string(from: date)
-    }
-
-    /// WebKit returns NSNumber/NSString/NSArray/NSDictionary/NSNull; anything else becomes text.
-    static func jsonSafe(_ value: Any?) -> Any {
-        guard let value else { return NSNull() }
-        if value is NSNull || value is String || value is NSNumber { return value }
-        if let array = value as? [Any] { return array.map { jsonSafe($0) } }
-        if let dictionary = value as? [String: Any] { return dictionary.mapValues { jsonSafe($0) } }
-        return String(describing: value)
     }
 }
 

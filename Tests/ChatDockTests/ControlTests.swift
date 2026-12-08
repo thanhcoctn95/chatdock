@@ -1,3 +1,4 @@
+import ChatDockShared
 import WebKit
 import XCTest
 @testable import ChatDock
@@ -30,9 +31,26 @@ final class ControlServerTests: XCTestCase {
 
     /// Sends raw lines on one connection and returns one decoded reply per line.
     private func exchange(_ lines: [String]) throws -> [[String: Any]] {
+        let fd = connectClient()
+        defer { close(fd) }
+        let payload = Data(lines.map { $0 + "\n" }.joined().utf8)
+        _ = payload.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
+        var received = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while received.filter({ $0 == 0x0A }).count < lines.count {
+            let n = read(fd, &chunk, chunk.count)
+            if n <= 0 { break }
+            received.append(contentsOf: chunk[0..<n])
+        }
+        return try received.split(separator: 0x0A).map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])
+        }
+    }
+
+    /// A connected socket that gives up reading after 5 seconds.
+    private func connectClient() -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)
-        defer { close(fd) }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(socketPath.utf8)
@@ -46,17 +64,18 @@ final class ControlServerTests: XCTestCase {
         XCTAssertEqual(connected, 0)
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        let payload = Data(lines.map { $0 + "\n" }.joined().utf8)
-        _ = payload.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
+        return fd
+    }
+
+    /// Reads until the server closes the connection; nil if it is still open after the timeout.
+    private func readToEnd(_ fd: Int32) -> Data? {
         var received = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
-        while received.filter({ $0 == 0x0A }).count < lines.count {
+        while true {
             let n = read(fd, &chunk, chunk.count)
-            if n <= 0 { break }
+            if n == 0 { return received }
+            if n < 0 { return nil }
             received.append(contentsOf: chunk[0..<n])
-        }
-        return try received.split(separator: 0x0A).map {
-            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])
         }
     }
 
@@ -90,6 +109,26 @@ final class ControlServerTests: XCTestCase {
         XCTAssertNil(unauthorized["result"])
         let bad = try XCTUnwrap(replies.first { $0["id"] is NSNull })
         XCTAssertEqual((bad["error"] as? [String: Any])?["code"] as? String, "bad_request")
+    }
+
+    func testClosesConnectionAfterAnsweringAHalfClosedClient() throws {
+        let fd = connectClient()
+        defer { close(fd) }
+        let line = Data((try request(3, "echo", params: ["a": 1]) + "\n").utf8)
+        _ = line.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
+        shutdown(fd, SHUT_WR)
+        let received = try XCTUnwrap(readToEnd(fd), "the server kept the connection open")
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(received.split(separator: 0x0A)[0])) as? [String: Any])
+        XCTAssertEqual(reply["id"] as? Int, 3)
+    }
+
+    func testStopClosesOpenConnections() throws {
+        let fd = connectClient()
+        defer { close(fd) }
+        Thread.sleep(forTimeInterval: 0.2)
+        server?.stop()
+        XCTAssertNotNil(readToEnd(fd), "a connection stayed open after stop()")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: socketPath))
     }
 
     func testConstantTimeCompare() {
@@ -153,8 +192,36 @@ final class RemoteControlMatchTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(local)), local)
     }
 
+    func testMasterSwitchRefusesEveryMethod() {
+        var settings = AppSettings()
+        settings.allowControl = false
+        for method in RemoteControl.methods.keys {
+            XCTAssertEqual(RemoteControl.permissionError(method, settings)?.code, "forbidden", method)
+        }
+    }
+
+    func testMarkReadNeverWidensAnEmptyOrBadIDList() throws {
+        let shop = Account(serviceID: "zalo", name: "Zalo Shop")
+        let resolve: (Any) throws -> Account = { _ in shop }
+        XCTAssertEqual(try RemoteControl.markReadTarget([:], resolve: resolve), .all)
+        XCTAssertEqual(try RemoteControl.markReadTarget(["ids": NSNull()], resolve: resolve), .all)
+        XCTAssertEqual(try RemoteControl.markReadTarget(["ids": []], resolve: resolve), .ids([]))
+        XCTAssertEqual(try RemoteControl.markReadTarget(["ids": [NSNumber(value: 3), "12"]], resolve: resolve), .ids([3, 12]))
+        XCTAssertEqual(try RemoteControl.markReadTarget(["account": "shop", "ids": [1]], resolve: resolve), .account(shop.id))
+        XCTAssertThrowsError(try RemoteControl.markReadTarget(["ids": "1"], resolve: resolve))
+        XCTAssertThrowsError(try RemoteControl.markReadTarget(["ids": ["một"]], resolve: resolve))
+        XCTAssertThrowsError(try RemoteControl.markReadTarget(["ids": [true]], resolve: resolve))
+    }
+
+    func testMessagingServicesAllHaveAPageAdapter() {
+        let supported = ServiceCatalog.all.filter(\.supportsMessaging).map(\.id).sorted()
+        XCTAssertEqual(supported, ["messenger", "telegram", "whatsapp", "zalo"])
+        for id in supported { XCTAssertTrue(Messaging.script.contains("\n  \(id): {"), id) }
+    }
+
     func testEachPermissionGuardsItsMethods() {
         var settings = AppSettings()
+        settings.allowControl = true
         for method in ["status", "accounts.list", "messages.read", "messages.send", "account.sleep", "doNotDisturb.set"] {
             XCTAssertNil(RemoteControl.permissionError(method, settings), method)
         }
@@ -166,11 +233,13 @@ final class RemoteControlMatchTests: XCTestCase {
         XCTAssertNil(RemoteControl.permissionError("status", settings))
 
         settings = AppSettings()
+        settings.allowControl = true
         settings.controlSendMessages = false
         XCTAssertEqual(RemoteControl.permissionError("messages.send", settings)?.code, "forbidden")
         XCTAssertNil(RemoteControl.permissionError("messages.read", settings))
 
         settings = AppSettings()
+        settings.allowControl = true
         settings.controlManageApp = false
         for method in ["account.open", "account.wake", "account.sleep", "account.reload", "doNotDisturb.set", "notifications.markRead"] {
             XCTAssertEqual(RemoteControl.permissionError(method, settings)?.code, "forbidden", method)
@@ -287,9 +356,6 @@ final class MessagingTests: XCTestCase {
 
         let opened = try await run(.open, "telegram", ["name": "Lan Anh"], in: webView)
         XCTAssertEqual(opened["alreadyOpen"] as? Bool, true)
-        // "Lan" is one exact name even though "Lan Anh" also contains it.
-        let lan = try await run(.list, "telegram", in: webView)
-        XCTAssertNotNil(lan["conversations"])
 
         let composed = try await run(.compose, "telegram", ["text": "Dòng một\nDòng hai 👍", "expectId": "111"], in: webView)
         XCTAssertEqual(composed["sendButton"] as? Bool, true)
@@ -300,6 +366,77 @@ final class MessagingTests: XCTestCase {
         XCTAssertEqual(submitted["via"] as? String, "button")
         let sent = try await page(webView, "window.sent") as? [String]
         XCTAssertEqual(sent, ["Dòng một\nDòng hai 👍"])
+
+        // "Lan" is one exact name even though "Lan Anh" also contains it.
+        let lan = try await run(.open, "telegram", ["id": "Lan", "name": "Lan"], in: webView)
+        XCTAssertEqual((lan["conversation"] as? [String: Any])?["id"] as? String, "333")
+    }
+
+    func testTelegramSelfAliasIsNotMatchedAsAName() async throws {
+        let webView = try await load("""
+        <div class="chat-list">
+          <div class="ListItem Chat private"><a class="ListItem-button" href="#555"><span class="fullName">Mẹ</span></a></div>
+          <div class="ListItem Chat private"><a class="ListItem-button" href="#777"><span class="fullName">Tin nhắn đã lưu</span></a></div>
+        </div>
+        <div class="MiddleHeader"><span class="fullName">Lan Anh</span></div>
+        <script>localStorage.setItem('user_auth', JSON.stringify({ id: 777 }));</script>
+        """, hash: "#111")
+        let opened = try await run(.open, "telegram", ["id": "me", "name": "me"], in: webView)
+        XCTAssertEqual((opened["conversation"] as? [String: Any])?["id"] as? String, "777")
+    }
+
+    func testClearLeavesAnotherConversationsDraftAlone() async throws {
+        let webView = try await load("""
+        <div class="MiddleHeader"><span class="fullName">Lan Anh</span></div>
+        <div class="Composer"><div id="editable-message-text" contenteditable="true" data-composer>nháp của tôi</div><button class="send" data-send></button></div>
+        \(composerScript)
+        """, hash: "#111")
+        let skipped = try await run(.clear, "telegram", ["expectId": "999"], in: webView)
+        XCTAssertEqual(skipped["skipped"] as? Bool, true)
+        let draft = try await page(webView, "document.querySelector('#editable-message-text').innerText") as? String
+        XCTAssertEqual(draft?.trimmingCharacters(in: .whitespacesAndNewlines), "nháp của tôi")
+        let cleared = try await run(.clear, "telegram", ["expectId": "111"], in: webView)
+        XCTAssertEqual(cleared["cleared"] as? Bool, true)
+    }
+
+    func testWhatsAppTwinNamesAreNotGuessed() async throws {
+        let row = """
+        <div role="row"><div data-testid="cell-frame-container"><div data-testid="cell-frame-title"><span title="Gia đình">Gia đình</span></div></div></div>
+        """
+        let webView = try await load("""
+        <div id="pane-side">\(row)\(row)</div>
+        <div id="main"><header><span dir="auto" title="Gia đình">Gia đình</span></header></div>
+        """)
+        do {
+            _ = try await run(.open, "whatsapp", ["id": "Gia đình", "name": "Gia đình"], in: webView)
+            XCTFail("picked one of two conversations with the same name")
+        } catch let error as ControlError {
+            XCTAssertEqual(error.code, "ambiguous")
+        }
+    }
+
+    func testMessengerOpenWaitsForTheNewMessages() async throws {
+        let webView = try await load("""
+        <a href="/t/1/" role="link"><span dir="auto">Hùng</span></a>
+        <a href="/t/2/" role="link" id="second"><span dir="auto">Lan</span></a>
+        <div role="main" style="width:1000px"><div role="grid" id="grid">
+          <div data-scope="messages_table" aria-roledescription="tin nhắn"><h4>Hùng</h4><div dir="auto">tin cũ</div></div>
+        </div></div>
+        <script>
+        history.replaceState(null, '', '/t/1/');
+        document.getElementById('second').addEventListener('click', (e) => {
+          e.preventDefault();
+          history.pushState(null, '', '/t/2/');
+          setTimeout(() => {
+            document.getElementById('grid').innerHTML = '<div data-scope="messages_table" aria-roledescription="tin nhắn"><h4>Lan</h4><div dir="auto">tin mới</div></div>';
+          }, 1500);
+        });
+        </script>
+        """)
+        _ = try await run(.open, "messenger", ["id": "2", "name": "2"], in: webView)
+        let read = try await run(.read, "messenger", in: webView)
+        let messages = try XCTUnwrap(read["messages"] as? [[String: Any]])
+        XCTAssertEqual(messages.map { $0["text"] as? String }, ["tin mới"])
     }
 
     func testRefusesToTypeIntoAnotherConversation() async throws {

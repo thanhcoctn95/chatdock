@@ -1,3 +1,4 @@
+import ChatDockShared
 import SwiftUI
 import UserNotifications
 
@@ -1108,7 +1109,7 @@ private struct ControlSettings: View {
                             AccountTile(account: account, size: 20)
                             Text(account.name)
                             Text(account.service.name).foregroundStyle(.secondary)
-                            if !Messaging.supports(account.service.id) {
+                            if !account.service.supportsMessaging {
                                 Text("chỉ thông báo").font(.caption).foregroundStyle(.secondary)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
                                     .background(Capsule().fill(Color.secondary.opacity(0.15)))
@@ -1158,7 +1159,7 @@ private struct ControlSettings: View {
             } header: {
                 Text("Kết nối trình AI")
             } footer: {
-                Text("Không cần tham số hay biến môi trường. Nếu ChatDock chưa mở, trình AI gọi tới thì ChatDock tự mở dưới nền.")
+                Text("Không cần tham số hay biến môi trường. Nếu ChatDock chưa mở mà công tắc đang bật, trình AI gọi tới thì ChatDock tự mở dưới nền.")
                     .settingsFooter()
             }
 
@@ -1251,11 +1252,15 @@ private struct ControlSettings: View {
         checking = true
         check = nil
         let helper = model.controlHelperURL
+        let support = model.paths.support.path
         Task.detached {
             let result: (Bool, String)
             let process = Process()
             process.executableURL = helper
             process.arguments = ["--check"]
+            var environment = ProcessInfo.processInfo.environment
+            environment[ControlChannel.supportDirectoryVariable] = support
+            process.environment = environment
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
@@ -1291,7 +1296,7 @@ private struct CodeBlock: View {
 }
 
 /// How to add chatdock-mcp to the common MCP clients.
-enum MCPClient: String, CaseIterable, Identifiable {
+private enum MCPClient: String, CaseIterable, Identifiable {
     case claudeDesktop, claudeCode, chatgpt, cursor, vscode, codex, droid, other
 
     var id: String { rawValue }
@@ -1323,12 +1328,12 @@ enum MCPClient: String, CaseIterable, Identifiable {
     }
 
     func snippet(_ command: String) -> String {
-        let shell = command.contains(" ") ? "'\(command)'" : command
+        let shell = Self.shellQuoted(command)
         let json = """
         {
           "mcpServers": {
             "chatdock": {
-              "command": "\(command)"
+              "command": \(Self.jsonString(command))
             }
           }
         }
@@ -1337,9 +1342,19 @@ enum MCPClient: String, CaseIterable, Identifiable {
         case .claudeDesktop, .cursor, .other: return json
         case .claudeCode: return "claude mcp add --scope user chatdock -- \(shell)"
         case .chatgpt, .codex: return "codex mcp add chatdock -- \(shell)"
-        case .vscode: return "code --add-mcp '{\"name\":\"chatdock\",\"command\":\"\(command)\"}'"
+        case .vscode: return "code --add-mcp \(Self.shellQuoted("{\"name\":\"chatdock\",\"command\":\(Self.jsonString(command))}"))"
         case .droid: return "droid mcp add chatdock \(shell)"
         }
+    }
+
+    static func shellQuoted(_ text: String) -> String {
+        if !text.isEmpty, text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/._-+:@%".contains($0)) }) { return text }
+        return "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    static func jsonString(_ text: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: text, options: [.fragmentsAllowed, .withoutEscapingSlashes]) else { return "\"\"" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     var configFolder: URL? {
@@ -1362,26 +1377,36 @@ enum MCPClient: String, CaseIterable, Identifiable {
 }
 
 /// The MCP tools as described to the user.
-struct MCPToolDoc: Identifiable {
+private struct MCPToolDoc: Identifiable {
     let names: String
-    let permission: String
+    /// A control method behind the tools; it decides the permission shown.
+    let method: String
     let summary: String
     var id: String { names }
 
+    var permission: String {
+        switch RemoteControl.methods[method]?.permission {
+        case .read: "đọc"
+        case .send: "gửi"
+        case .manage: "điều khiển"
+        case nil: "luôn được phép"
+        }
+    }
+
     static let all: [MCPToolDoc] = [
-        .init(names: "chatdock_status · list_accounts", permission: "luôn được phép",
+        .init(names: "chatdock_status · list_accounts", method: "status",
               summary: "Tổng quan (phiên bản, đang khoá, Không làm phiền, tổng tin chưa đọc) và danh sách tài khoản với số chưa đọc, đang thức hay ngủ."),
-        .init(names: "list_conversations", permission: "đọc",
+        .init(names: "list_conversations", method: "conversations.list",
               summary: "Hội thoại gần đây của một tài khoản Zalo, Telegram, Messenger, WhatsApp: tên, tin cuối, số chưa đọc."),
-        .init(names: "read_messages", permission: "đọc",
+        .init(names: "read_messages", method: "messages.read",
               summary: "Các tin mới nhất của một hội thoại: ai gửi, nội dung, giờ; ảnh, tệp hiện thành [Hình ảnh], [Tệp]."),
-        .init(names: "search_notifications", permission: "đọc",
+        .init(names: "search_notifications", method: "notifications.search",
               summary: "Tìm trong hộp thư thông báo của ChatDock (mọi dịch vụ), không cần gõ dấu."),
-        .init(names: "send_message", permission: "gửi",
-              summary: "Gửi tin văn bản (tối đa 4000 ký tự, giữ xuống dòng) sau khi bạn bấm Gửi trong hộp xác nhận."),
-        .init(names: "open_account · wake_account · sleep_account · reload_account", permission: "điều khiển",
+        .init(names: "send_message", method: "messages.send",
+              summary: "Gửi tin văn bản (tối đa 4000 ký tự, 200 dòng, giữ xuống dòng) sau khi bạn bấm Gửi trong hộp xác nhận."),
+        .init(names: "open_account · wake_account · sleep_account · reload_account", method: "account.open",
               summary: "Chuyển sang tài khoản, đánh thức, cho ngủ, tải lại trang."),
-        .init(names: "set_do_not_disturb · mark_notifications_read", permission: "điều khiển",
+        .init(names: "set_do_not_disturb · mark_notifications_read", method: "doNotDisturb.set",
               summary: "Bật/tắt Không làm phiền (1 giờ, đến 8:00 sáng, đến khi tắt); đánh dấu thông báo đã đọc trong hộp thư ChatDock."),
     ]
 
@@ -1393,6 +1418,7 @@ struct MCPToolDoc: Identifiable {
         "Tìm các thông báo có chữ “đơn hàng” hôm nay.",
     ]
 }
+
 private struct LicenseSettings: View {
     var body: some View {
         Form {

@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 /// Asks the user before a message written by an AI assistant is sent. The panel floats above
-/// every app and can be clicked without bringing ChatDock to the front; closing it, pressing Esc
-/// or waiting `timeout` cancels.
+/// every app and can be clicked without bringing ChatDock to the front. It does not take the
+/// keyboard from the app being typed in until it is clicked; after that Esc cancels. Closing it
+/// or waiting `timeout` also cancels.
 @MainActor
 final class SendConfirmation: NSObject, NSWindowDelegate {
     struct Request {
@@ -14,18 +15,20 @@ final class SendConfirmation: NSObject, NSWindowDelegate {
     }
 
     private static var open: [SendConfirmation] = []
+    /// Shown to the user as “2 phút” in the panel, the activity list and Settings.
+    static let timeout: TimeInterval = 120
 
     private let panel: NSPanel
     private var continuation: CheckedContinuation<Bool, Never>?
 
-    static func ask(_ request: Request, timeout: TimeInterval = 120) async -> Bool {
+    static func ask(_ request: Request) async -> Bool {
         let confirmation = SendConfirmation(request)
         open.append(confirmation)
         defer { open.removeAll { $0 === confirmation } }
         return await withCheckedContinuation { continuation in
             confirmation.continuation = continuation
             confirmation.show(offset: open.count - 1)
-            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak confirmation] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.timeout) { [weak confirmation] in
                 confirmation?.finish(false)
             }
         }
@@ -43,7 +46,7 @@ final class SendConfirmation: NSObject, NSWindowDelegate {
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = true
+        panel.becomesKeyOnlyIfNeeded = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self

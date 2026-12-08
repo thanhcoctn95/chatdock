@@ -78,7 +78,7 @@ final class WebSession: NSObject {
         webView.allowsMagnification = true
         webView.isInspectable = true
         keepsRenderingWhenCovered = account.service.keepsRenderingWhenCovered
-        if keepsRenderingWhenCovered { Self.disableOcclusionDetection(webView) }
+        if keepsRenderingWhenCovered { Self.setOcclusionDetection(webView, enabled: false) }
         webView.pageZoom = account.zoom
         webView.underPageBackgroundColor = .windowBackgroundColor
         webView.appearance = account.effectiveAppearance.nsAppearance
@@ -113,12 +113,8 @@ final class WebSession: NSObject {
     /// A sign-in or other popup window is open.
     var hasPopups: Bool { !popups.isEmpty }
 
-    /// WebKit SPI (macOS): treat the page as visible while its window is merely covered.
-    /// Minimised or closed windows still count as hidden.
-    private static func disableOcclusionDetection(_ webView: WKWebView) {
-        setOcclusionDetection(webView, enabled: false)
-    }
-
+    /// WebKit SPI (macOS): with detection off the page counts as visible while its window is merely
+    /// covered. Minimised or closed windows still count as hidden.
     private static func setOcclusionDetection(_ webView: WKWebView, enabled: Bool) {
         let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
         guard webView.responds(to: selector) else { return }
@@ -127,6 +123,9 @@ final class WebSession: NSObject {
     }
 
     private var renderingHolds = 0
+
+    /// An AI assistant is working in the page or waiting for the user to confirm a send, so it must stay awake.
+    var isControlled: Bool { renderingHolds > 0 }
 
     /// Runs `body` with the page rendering even while the ChatDock window is covered. Pages that
     /// draw through animation frames (Telegram) otherwise never react to anything done to them

@@ -1,4 +1,5 @@
 import AppKit
+import ChatDockShared
 import Combine
 import LocalAuthentication
 import Network
@@ -226,7 +227,7 @@ final class AppModel: ObservableObject {
 
     // MARK: Control socket (chatdock-mcp)
 
-    private var controlServer: ControlServer?
+    @Published private var controlServer: ControlServer?
     private(set) lazy var remoteControl = RemoteControl(model: self)
     var controlSocketURL: URL { paths.support.appendingPathComponent(ControlChannel.socketName) }
     var controlActive: Bool { controlServer != nil }
@@ -248,11 +249,15 @@ final class AppModel: ObservableObject {
         if !settings.allowControl {
             controlServer?.stop()
             controlServer = nil
+            ControlChannel.removeToken(in: paths.support)
             return
         }
         guard controlServer == nil else { return }
         let control = remoteControl
-        let server = ControlServer(socketURL: controlSocketURL, token: ControlChannel.token(in: paths.support)) { method, params in
+        let server = ControlServer(
+            socketURL: controlSocketURL, token: ControlChannel.token(in: paths.support),
+            onFailure: { [weak self] error in Task { @MainActor in self?.controlFailed(error) } }
+        ) { method, params in
             try await control.handle(method, params)
         }
         do {
@@ -261,6 +266,12 @@ final class AppModel: ObservableObject {
         } catch {
             log.write("control.failed", ["error": String(describing: error)])
         }
+    }
+
+    private func controlFailed(_ error: String) {
+        controlServer?.stop()
+        controlServer = nil
+        log.write("control.failed", ["error": error])
     }
 
     // MARK: Accounts
@@ -631,7 +642,7 @@ final class AppModel: ObservableObject {
         guard settings.awakeLimit > 0 else { return }
         let candidates = sessions.compactMap { id, session -> AwakeLimit.Candidate? in
             guard id != checking?.id, let account = account(id) else { return nil }
-            let canSleep = id != selectedID && account.sleepPolicy != .alwaysAwake && !session.isBusy && !session.hasPopups
+            let canSleep = id != selectedID && account.sleepPolicy != .alwaysAwake && !session.isBusy && !session.isControlled && !session.hasPopups
             return AwakeLimit.Candidate(id: id, lastActive: session.lastActive, canSleep: canSleep)
         }
         for id in AwakeLimit.toSleep(candidates, limit: settings.awakeLimit) {
@@ -671,7 +682,7 @@ final class AppModel: ObservableObject {
                 picture: nil, viewing: false, silent: false
             )
         }
-        guard !session.isBusy, !session.hasPopups else { return }
+        guard !session.isBusy, !session.isControlled, !session.hasPopups else { return }
         sleep(id, keepUnread: true)
     }
 
@@ -882,7 +893,7 @@ final class AppModel: ObservableObject {
         let smartLimit = Double(max(settings.sleepAfterMinutes, 1)) * 60
         for account in accounts where account.sleepPolicy != .alwaysAwake && account.id != selectedID && account.id != checking?.id {
             let limit = account.sleepPolicy == .deep ? Self.deepSleepAfter : smartLimit
-            if let session = sessions[account.id], !session.isBusy, !session.hasPopups,
+            if let session = sessions[account.id], !session.isBusy, !session.isControlled, !session.hasPopups,
                Date().timeIntervalSince(session.lastActive) > limit {
                 sleep(account.id)
             }
