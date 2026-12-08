@@ -76,6 +76,8 @@ final class AppModel: ObservableObject {
     @Published var showingAddAccount = false
     @Published var showingPalette = false
     @Published var sidebarVisibility = NavigationSplitViewVisibility.all
+    /// Width while the user drags the sidebar's edge; saved once the drag ends.
+    @Published var sidebarDragWidth: CGFloat?
     @Published var editingAccount: Account? {
         didSet { if editingAccount != nil, oldValue == nil { dialogsInSettings = settingsWindow.isKey } }
     }
@@ -888,6 +890,25 @@ final class AppModel: ObservableObject {
     func toggleSidebar() {
         sidebarVisibility = .all
         withAnimation(.easeInOut(duration: 0.18)) { settings.sidebarExpanded.toggle() }
+    }
+
+    var sidebarWidth: CGFloat {
+        if let sidebarDragWidth { return sidebarDragWidth }
+        let expanded = settings.sidebarExpanded
+        return SidebarLayout.clamp(expanded ? settings.sidebarExpandedWidth : settings.sidebarWidth, expanded: expanded)
+    }
+
+    /// Switches between the narrow and wide sidebar and, with a width, sets that one's width.
+    func setSidebar(expanded: Bool, width: CGFloat?) {
+        sidebarVisibility = .all
+        sidebarDragWidth = nil
+        var changed = settings
+        changed.sidebarExpanded = expanded
+        if let width {
+            let value = Double(SidebarLayout.clamp(width, expanded: expanded).rounded())
+            if expanded { changed.sidebarExpandedWidth = value } else { changed.sidebarWidth = value }
+        }
+        withAnimation(.easeInOut(duration: 0.18)) { settings = changed }
     }
 
     func reloadSelected() { selectedID.map(reload) }

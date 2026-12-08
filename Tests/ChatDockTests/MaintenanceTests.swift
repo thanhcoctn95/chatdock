@@ -201,6 +201,8 @@ final class MaintenanceTests: XCTestCase {
         XCTAssertEqual(profile.settings.awakeLimit, 0)
         XCTAssertTrue(profile.settings.reopenAwakeAccounts)
         XCTAssertFalse(profile.settings.sidebarExpanded)
+        XCTAssertEqual(profile.settings.sidebarWidth, 84)
+        XCTAssertEqual(profile.settings.sidebarExpandedWidth, 224)
         XCTAssertNil(profile.settings.browserBundleID)
     }
 

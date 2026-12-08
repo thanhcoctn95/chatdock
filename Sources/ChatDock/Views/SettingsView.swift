@@ -183,7 +183,7 @@ private struct GeneralSettings: View {
                 ))
                 Toggle("Hỏi trước khi thoát", isOn: $model.settings.confirmQuit)
             }
-            Section("Hiển thị") {
+            Section {
                 Picker("Giao diện ChatDock", selection: $model.settings.appAppearance) {
                     ForEach(PageAppearance.allCases) { Text($0.label).tag($0) }
                 }
@@ -192,6 +192,25 @@ private struct GeneralSettings: View {
                     .disabled(!model.settings.menuBarIcon)
                 Toggle("Hiện tổng số tin chưa đọc trên Dock", isOn: $model.settings.dockBadge)
                 Toggle("Thanh bên mở rộng (tên và trạng thái tài khoản)", isOn: $model.settings.sidebarExpanded)
+                LabeledContent("Độ rộng thanh bên thu gọn") {
+                    HStack(spacing: 10) {
+                        // No step: a stepped Slider draws a tick for every value.
+                        Slider(
+                            value: Binding(get: { model.settings.sidebarWidth }, set: { model.settings.sidebarWidth = $0.rounded() }),
+                            in: Double(SidebarLayout.narrowWidths.lowerBound)...Double(SidebarLayout.narrowWidths.upperBound)
+                        )
+                        .frame(width: 170)
+                        Text(SidebarLayout(width: model.settings.sidebarWidth).summary)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 130, alignment: .leading)
+                    }
+                }
+                .disabled(model.settings.sidebarExpanded)
+            } header: {
+                Text("Hiển thị")
+            } footer: {
+                Text("Kéo mép phải thanh bên để đổi độ rộng (nhấp đúp mép để về mặc định), hoặc nhấn chuột phải vào chỗ trống trên thanh bên để chọn biểu tượng nhỏ, hai cột, ba cột.")
+                    .settingsFooter()
             }
             Section {
                 Stepper(value: $model.settings.sleepAfterMinutes, in: 5...240, step: 5) {

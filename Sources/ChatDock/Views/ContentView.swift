@@ -5,7 +5,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $model.sidebarVisibility) {
-            let width: CGFloat = model.settings.sidebarExpanded ? 224 : 84
+            let width = model.sidebarWidth
             SidebarView()
                 .navigationSplitViewColumnWidth(min: width, ideal: width, max: width)
         } detail: {

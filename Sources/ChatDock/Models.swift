@@ -643,6 +643,9 @@ struct AppSettings: Codable, Equatable {
     var browserBundleID: String?
     /// Wide sidebar with names and a status line; off = narrow, icons with short names.
     var sidebarExpanded = false
+    /// Width of the narrow sidebar (see SidebarLayout) and of the wide one.
+    var sidebarWidth: Double = 84
+    var sidebarExpandedWidth: Double = 224
     var menuBarCount = true
     /// Light or dark for ChatDock's own windows.
     var appAppearance: PageAppearance = .system
@@ -741,6 +744,8 @@ struct AppSettings: Codable, Equatable {
         cacheLimitMB = try c.decodeIfPresent(Int.self, forKey: .cacheLimitMB) ?? 0
         browserBundleID = try c.decodeIfPresent(String.self, forKey: .browserBundleID)
         sidebarExpanded = try c.decodeIfPresent(Bool.self, forKey: .sidebarExpanded) ?? false
+        sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? 84
+        sidebarExpandedWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarExpandedWidth) ?? 224
         menuBarCount = try c.decodeIfPresent(Bool.self, forKey: .menuBarCount) ?? true
         appAppearance = try c.decodeIfPresent(PageAppearance.self, forKey: .appAppearance) ?? .system
         downloadFolder = try c.decodeIfPresent(String.self, forKey: .downloadFolder)

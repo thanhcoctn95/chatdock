@@ -5,51 +5,39 @@ struct SidebarView: View {
 
     var body: some View {
         let expanded = model.settings.sidebarExpanded
+        let width = model.sidebarWidth
+        let layout = SidebarLayout(width: width)
         VStack(spacing: 0) {
             if !model.workspaces.isEmpty {
-                WorkspaceSwitcher(expanded: expanded)
+                WorkspaceSwitcher(expanded: expanded, width: width)
                     .padding(.top, 8)
                     .padding(.bottom, 4)
                 Divider().padding(.horizontal, 14)
             }
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: expanded ? 2 : 10) {
-                    let visible = model.visibleAccounts
-                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, account in
-                        SidebarAccountButton(account: account, index: index, count: visible.count, expanded: expanded)
-                    }
-                    Button {
-                        model.showingAddAccount = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "plus")
-                                .font(.system(size: expanded ? 15 : 18, weight: .semibold))
-                                .frame(width: expanded ? 36 : 44, height: expanded ? 36 : 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: expanded ? 10 : 12, style: .continuous)
-                                        .strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                                )
-                            if expanded {
-                                Text("Thêm tài khoản").font(.system(size: 13))
-                                Spacer(minLength: 0)
-                            }
+                Group {
+                    if expanded {
+                        VStack(spacing: 2) {
+                            accountButtons(expanded: true, layout: layout)
+                            addButton(expanded: true, layout: layout).padding(.top, 4)
                         }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, expanded ? 8 : 0)
-                        .padding(.vertical, expanded ? 4 : 0)
-                        .contentShape(Rectangle())
+                    } else {
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.fixed(layout.cell), spacing: 0), count: layout.columns),
+                            spacing: layout.names ? 10 : 8
+                        ) {
+                            accountButtons(expanded: false, layout: layout)
+                            addButton(expanded: false, layout: layout)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .help(model.withShortcut("Thêm tài khoản", .addAccount))
-                    .padding(.top, expanded ? 4 : 2)
                 }
                 .padding(.vertical, 12)
-                .padding(.horizontal, expanded ? 8 : 0)
+                .padding(.horizontal, expanded ? 8 : SidebarLayout.inset)
                 .frame(maxWidth: .infinity)
             }
+            .contextMenu { sizeMenu(expanded: expanded, width: width) }
 
             Divider().padding(.horizontal, 14)
-
             let tools = Group {
                 SidebarToolButton(
                     symbol: "tray.full", help: model.withShortcut("Hộp thư thông báo", .inbox),
@@ -96,21 +84,155 @@ struct SidebarView: View {
                 if expanded {
                     HStack(spacing: 4) { tools; Spacer(minLength: 0) }.padding(.horizontal, 10)
                 } else {
-                    VStack(spacing: 6) { tools }
+                    let columns = max(1, Int((width - 2 * SidebarLayout.inset) / 42))
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(42), spacing: 0), count: columns), spacing: 6) { tools }
                 }
             }
             .padding(.vertical, 10)
         }
         .frame(maxWidth: .infinity)
+        .overlay(alignment: .trailing) { SidebarResizeHandle() }
         .toolbar(removing: .sidebarToggle)
+    }
+
+    @ViewBuilder
+    private func accountButtons(expanded: Bool, layout: SidebarLayout) -> some View {
+        let visible = model.visibleAccounts
+        ForEach(Array(visible.enumerated()), id: \.element.id) { index, account in
+            SidebarAccountButton(account: account, index: index, count: visible.count, expanded: expanded, layout: layout)
+        }
+    }
+
+    private func addButton(expanded: Bool, layout: SidebarLayout) -> some View {
+        Button {
+            model.showingAddAccount = true
+        } label: {
+            let size = expanded ? 36 : layout.tile
+            HStack(spacing: 10) {
+                Image(systemName: "plus")
+                    .font(.system(size: expanded ? 15 : (size * 0.4).rounded(), weight: .semibold))
+                    .frame(width: size, height: size)
+                    .background(
+                        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                            .strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    )
+                if expanded {
+                    Text("Thêm tài khoản").font(.system(size: 13))
+                    Spacer(minLength: 0)
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, expanded ? 8 : 0)
+            .padding(.vertical, expanded ? 4 : 0)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(model.withShortcut("Thêm tài khoản", .addAccount))
+    }
+
+    @ViewBuilder
+    private func sizeMenu(expanded: Bool, width: CGFloat) -> some View {
+        ForEach(SidebarLayout.presets, id: \.width) { preset in
+            Toggle(preset.name, isOn: Binding(
+                get: { !expanded && abs(width - preset.width) < 1 },
+                set: { _ in model.setSidebar(expanded: false, width: preset.width) }
+            ))
+        }
+        Toggle("Mở rộng (tên và trạng thái)", isOn: Binding(
+            get: { expanded },
+            set: { _ in model.setSidebar(expanded: true, width: nil) }
+        ))
+        Divider()
+        Text("Kéo mép phải thanh bên để đổi độ rộng")
     }
 }
 
+/// How the narrow sidebar fits its width: wider holds two or three icons a row, narrower shrinks
+/// the icons and drops the names.
+struct SidebarLayout: Equatable {
+    static let narrowWidths: ClosedRange<CGFloat> = 56...208
+    static let wideWidths: ClosedRange<CGFloat> = 180...360
+    static let defaultNarrow: CGFloat = 84
+    static let defaultWide: CGFloat = 224
+    static let presets: [(name: String, width: CGFloat)] = [
+        ("Biểu tượng nhỏ", 60), ("Biểu tượng vừa", 84), ("Hai cột", 136), ("Ba cột", 200),
+    ]
+    /// Space on each side of the icons.
+    static let inset: CGFloat = 4
+    /// Narrowest column that still fits a full-size icon with its selection ring and a short name.
+    static let minCell: CGFloat = 58
+
+    let columns: Int
+    let cell: CGFloat
+    let tile: CGFloat
+    let names: Bool
+
+    init(width: CGFloat) {
+        let content = Self.clamp(width, expanded: false) - 2 * Self.inset
+        columns = min(3, max(1, Int(content / Self.minCell)))
+        cell = content / CGFloat(columns)
+        tile = min(44, max(24, (cell - 16).rounded(.down)))
+        names = cell >= Self.minCell
+    }
+
+    static func clamp(_ width: CGFloat, expanded: Bool) -> CGFloat {
+        let range = expanded ? wideWidths : narrowWidths
+        return min(max(width, range.lowerBound), range.upperBound)
+    }
+
+    var summary: String {
+        if columns > 1 { return "\(columns) cột" }
+        return names ? "1 cột, có tên" : "1 cột, biểu tượng nhỏ"
+    }
+}
+
+/// The sidebar's right edge: drag to change its width, double-click for the default.
+private struct SidebarResizeHandle: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var start: CGFloat?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 6)
+            .frame(maxHeight: .infinity)
+            .background(ResizeCursorArea())
+            .contentShape(Rectangle())
+            // Global: the handle moves with the edge, so local translations would jitter.
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let origin = start ?? model.sidebarWidth
+                    start = origin
+                    NSCursor.resizeLeftRight.set()
+                    model.sidebarDragWidth = SidebarLayout.clamp(origin + value.translation.width, expanded: model.settings.sidebarExpanded)
+                }
+                .onEnded { _ in
+                    start = nil
+                    if let width = model.sidebarDragWidth { model.setSidebar(expanded: model.settings.sidebarExpanded, width: width) }
+                })
+            .onTapGesture(count: 2) {
+                let expanded = model.settings.sidebarExpanded
+                model.setSidebar(expanded: expanded, width: expanded ? SidebarLayout.defaultWide : SidebarLayout.defaultNarrow)
+            }
+            .help("Kéo để đổi độ rộng thanh bên, nhấp đúp để về mặc định")
+    }
+}
+
+/// Shows the resize cursor over the handle; cursor rects work whatever view takes the clicks.
+private struct ResizeCursorArea: NSViewRepresentable {
+    final class CursorView: NSView {
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> NSView { CursorView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
 /// Top of the sidebar: which workspace's accounts are shown, with a dot when another
 /// workspace has unread messages.
 private struct WorkspaceSwitcher: View {
     @EnvironmentObject private var model: AppModel
     let expanded: Bool
+    let width: CGFloat
 
     var body: some View {
         let current = model.currentWorkspace
@@ -151,16 +273,16 @@ private struct WorkspaceSwitcher: View {
                         Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
                     }
                     .padding(.horizontal, 14)
-                    .frame(width: 224, height: 34)
+                    .frame(width: width, height: 34)
                 } else {
                     VStack(spacing: 2) {
                         icon
                         Text(current?.name ?? "Tất cả")
                             .font(.system(size: 10, weight: .medium))
                             .lineLimit(1)
-                            .frame(maxWidth: 70)
+                            .frame(maxWidth: min(70, width - 10))
                     }
-                    .frame(width: 72, height: 40)
+                    .frame(width: min(72, width - 8), height: 40)
                 }
             }
             .foregroundStyle(.secondary)
@@ -184,6 +306,7 @@ private struct SidebarAccountButton: View {
     let index: Int
     let count: Int
     let expanded: Bool
+    let layout: SidebarLayout
 
     var body: some View {
         let selected = model.selectedID == account.id && model.panel == .web
@@ -226,8 +349,9 @@ private struct SidebarAccountButton: View {
     private static let ringGap: CGFloat = 4
 
     private func compactTile(selected: Bool, asleep: Bool, badge: Int, dot: Bool) -> some View {
-        VStack(spacing: 4) {
-            tile(size: 44, asleep: asleep)
+        let size = layout.tile
+        return VStack(spacing: 4) {
+            tile(size: size, asleep: asleep)
                 .overlay(alignment: .topTrailing) {
                     if badge > 0 {
                         CountBadge(count: badge).offset(x: 8, y: -7)
@@ -239,20 +363,22 @@ private struct SidebarAccountButton: View {
                 .background {
                     // Concentric with the tile; the tint fills the corners left by round logos.
                     if selected {
-                        RoundedRectangle(cornerRadius: 44 * 0.25 + Self.ringGap, style: .continuous)
+                        RoundedRectangle(cornerRadius: size * 0.25 + Self.ringGap, style: .continuous)
                             .fill(Color.accentColor.opacity(0.22))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 44 * 0.25 + Self.ringGap, style: .continuous)
+                                RoundedRectangle(cornerRadius: size * 0.25 + Self.ringGap, style: .continuous)
                                     .strokeBorder(Color.accentColor, lineWidth: 2)
                             }
                     }
                 }
-            Text(account.name)
-                .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? .primary : .secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 68)
+            if layout.names {
+                Text(account.name)
+                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: layout.cell - 6)
+            }
         }
     }
 

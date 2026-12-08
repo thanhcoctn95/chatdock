@@ -120,4 +120,25 @@ final class SettingsTests: XCTestCase {
         XCTAssertGreaterThan(result[present]?.data ?? 0, 0)
         XCTAssertEqual(result[missing], StorageUsage())
     }
+
+    func testSidebarLayoutFitsItsWidth() {
+        let normal = SidebarLayout(width: 84)
+        XCTAssertEqual([normal.columns, Int(normal.tile)], [1, 44])
+        XCTAssertTrue(normal.names)
+        let small = SidebarLayout(width: 60)
+        XCTAssertEqual([small.columns, Int(small.tile)], [1, 36])
+        XCTAssertFalse(small.names)
+        XCTAssertEqual(SidebarLayout(width: 136).columns, 2)
+        XCTAssertEqual(SidebarLayout(width: 200).columns, 3)
+        for width in stride(from: 40.0, through: 400.0, by: 2.0) {
+            let layout = SidebarLayout(width: width)
+            XCTAssertTrue((24...44).contains(layout.tile), "\(width)")
+            // An icon with its selection ring always fits its column.
+            XCTAssertLessThanOrEqual(layout.tile + 8, layout.cell, "\(width)")
+            XCTAssertLessThanOrEqual(CGFloat(layout.columns) * layout.cell + 2 * SidebarLayout.inset, SidebarLayout.clamp(width, expanded: false) + 0.5)
+        }
+        XCTAssertEqual(SidebarLayout.clamp(10, expanded: false), 56)
+        XCTAssertEqual(SidebarLayout.clamp(900, expanded: true), 360)
+        XCTAssertEqual(SidebarLayout.presets.map { SidebarLayout(width: $0.width).summary }, ["1 cột, biểu tượng nhỏ", "1 cột, có tên", "2 cột", "3 cột"])
+    }
 }
