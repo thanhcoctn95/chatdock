@@ -315,6 +315,12 @@ final class RemoteControlMatchTests: XCTestCase {
         XCTAssertEqual(events.first?["text"] as? String, "Huy: lên UAT nhé")
         XCTAssertEqual(RemoteControl.outcome("channel.next", ["events": events]), "1 tin")
         XCTAssertEqual(RemoteControl.distinct([["account": "A"], ["account": "B"], ["account": "A"]], "account"), "A, B")
+
+        // Several rules per account: the one whose name matches wins, wherever it is in the list.
+        let more = rules + [ChannelRule(accountID: home.id, conversation: "Gia Dinh"), ChannelRule(accountID: work.id, conversation: "Gia đình")]
+        let matched = RemoteControl.channelEvents(entries, rules: more, accounts: visible)
+        XCTAssertEqual(matched.compactMap { $0["id"] as? Int64 }, [1, 2])
+        XCTAssertEqual(matched.last?["rule"] as? String, more[4].id.uuidString)
     }
 
     func testActivityOutcomeNeverCarriesContent() {

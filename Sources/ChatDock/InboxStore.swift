@@ -122,23 +122,12 @@ final class InboxStore {
         var entries: [InboxEntry] = []
         run(
             """
-            SELECT id, account_id, service_id, time, title, body, notification_id, is_read, picture FROM entries
+            SELECT \(Self.entryColumns), picture FROM entries
             \(filter) ORDER BY time DESC LIMIT ?
             """,
             binds
         ) { stmt in
-            guard let account = UUID(uuidString: Self.text(stmt, 1)) else { return }
-            entries.append(InboxEntry(
-                id: sqlite3_column_int64(stmt, 0),
-                accountID: account,
-                serviceID: Self.text(stmt, 2),
-                time: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
-                title: Self.text(stmt, 4),
-                body: Self.text(stmt, 5),
-                notificationID: Self.text(stmt, 6),
-                isRead: sqlite3_column_int(stmt, 7) != 0,
-                picture: Self.blob(stmt, 8)
-            ))
+            if let entry = Self.entry(stmt, picture: true) { entries.append(entry) }
         }
         return entries
     }
@@ -154,30 +143,39 @@ final class InboxStore {
     func entries(after id: Int64, limit: Int) -> [InboxEntry] {
         var entries: [InboxEntry] = []
         run(
-            "SELECT id, account_id, service_id, time, title, body, notification_id, is_read FROM entries WHERE id > ? ORDER BY id LIMIT ?",
+            "SELECT \(Self.entryColumns) FROM entries WHERE id > ? ORDER BY id LIMIT ?",
             [id, limit]
         ) { stmt in
-            guard let account = UUID(uuidString: Self.text(stmt, 1)) else { return }
-            entries.append(InboxEntry(
-                id: sqlite3_column_int64(stmt, 0),
-                accountID: account,
-                serviceID: Self.text(stmt, 2),
-                time: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
-                title: Self.text(stmt, 4),
-                body: Self.text(stmt, 5),
-                notificationID: Self.text(stmt, 6),
-                isRead: sqlite3_column_int(stmt, 7) != 0
-            ))
+            if let entry = Self.entry(stmt, picture: false) { entries.append(entry) }
         }
         return entries
     }
 
-    /// Distinct notification titles per account, most recent first.
-    func recentTitles(limit: Int) -> [(accountID: UUID, title: String)] {
+    private static let entryColumns = "id, account_id, service_id, time, title, body, notification_id, is_read"
+
+    /// A row selected with `entryColumns`, followed by `picture` when asked for.
+    private static func entry(_ stmt: OpaquePointer, picture: Bool) -> InboxEntry? {
+        guard let account = UUID(uuidString: text(stmt, 1)) else { return nil }
+        return InboxEntry(
+            id: sqlite3_column_int64(stmt, 0),
+            accountID: account,
+            serviceID: text(stmt, 2),
+            time: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
+            title: text(stmt, 4),
+            body: text(stmt, 5),
+            notificationID: text(stmt, 6),
+            isRead: sqlite3_column_int(stmt, 7) != 0,
+            picture: picture ? blob(stmt, 8) : nil
+        )
+    }
+
+    /// Distinct notification titles per account since `since`, most recent first. A recent `since` keeps it
+    /// to a range of the time index instead of the whole table.
+    func recentTitles(limit: Int, since: Date = .distantPast) -> [(accountID: UUID, title: String)] {
         var result: [(accountID: UUID, title: String)] = []
         run(
-            "SELECT account_id, title FROM entries WHERE title != '' GROUP BY account_id, title ORDER BY MAX(time) DESC LIMIT ?",
-            [limit]
+            "SELECT account_id, title FROM entries WHERE time > ? AND title != '' GROUP BY account_id, title ORDER BY MAX(time) DESC LIMIT ?",
+            [since.timeIntervalSince1970, limit]
         ) { stmt in
             guard let account = UUID(uuidString: Self.text(stmt, 0)) else { return }
             result.append((account, Self.text(stmt, 1)))

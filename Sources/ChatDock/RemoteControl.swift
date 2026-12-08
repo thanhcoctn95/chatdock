@@ -63,7 +63,7 @@ final class RemoteControl {
         "conversations.list": ("Xem danh sách hội thoại", .read),
         "messages.read": ("Đọc tin nhắn", .read),
         "messages.send": ("Gửi tin nhắn", .send),
-        "channel.next": ("Tin mới cho trình AI", .read),
+        "channel.next": ("Nhận tin mới", .read),
     ]
 
     nonisolated static func permissionError(_ method: String, _ settings: AppSettings) -> ControlError? {
@@ -79,7 +79,7 @@ final class RemoteControl {
             return ControlError("forbidden", "Bạn đã tắt quyền điều khiển ChatDock (mở, ngủ, tải lại tài khoản, Không làm phiền) cho trình AI.")
         default:
             if method == "channel.next", !settings.channelEnabled {
-                return ControlError("channel_off", "Chưa bật “Tin mới cho trình AI” (ChatDock › Cài đặt › Trình AI (MCP)).")
+                return ControlError("channel_off", "Chưa bật “Cho trình AI nhận tin mới của các hội thoại dưới đây” (ChatDock › Cài đặt › Trình AI (MCP) › Tin mới cho trình AI).")
             }
             return nil
         }
@@ -312,14 +312,16 @@ final class RemoteControl {
     /// only returns the current cursor, so a new session starts with messages that come next.
     private func channelNext(_ params: [String: Any], _ model: AppModel) async throws -> [String: Any] {
         func reply(_ cursor: Int64, _ events: [[String: Any]] = []) -> [String: Any] {
-            ["cursor": cursor, "events": events, "batchSeconds": max(0, model.settings.channelBatchSeconds)]
+            ["cursor": cursor, "events": events, "batchSeconds": max(0, model.settings.channelBatchSeconds), "locked": model.locked]
         }
         let latest = model.inbox.latestID()
         guard let after = (params["after"] as? NSNumber)?.int64Value else { return reply(latest) }
-        // A cursor past the newest id means the inbox file was replaced.
-        var cursor = after > latest ? latest : after
+        // A cursor past the newest id means the inbox file was replaced. One from before the feature was
+        // last allowed would hand over what arrived while it was off.
+        var cursor = max(min(after, latest), min(model.channelFloor, latest))
         let deadline = Date().addingTimeInterval(min(max((params["wait"] as? NSNumber)?.doubleValue ?? 25, 0), 50))
         while true {
+            try Task.checkCancellation()
             if let error = Self.permissionError("channel.next", model.settings) { throw error }
             // Held while locked: the cursor stays put, so the messages arrive after unlocking.
             if !model.locked {
@@ -327,19 +329,53 @@ final class RemoteControl {
                 if let last = entries.last { cursor = last.id }
                 let events = Self.channelEvents(entries, rules: model.settings.channelRules, accounts: visibleAccounts(model))
                 if !events.isEmpty { return reply(cursor, events) }
-                if entries.count == 200 { continue }
+                if entries.count == 200 {
+                    await Task.yield()
+                    continue
+                }
             }
-            if Date() >= deadline { return reply(cursor) }
-            try await Task.sleep(for: .seconds(1))
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return reply(cursor) }
+            // Woken by new inbox entries or unlocking; the cap re-checks the settings now and then.
+            await waitForInbox(upTo: min(remaining, 5))
+        }
+    }
+
+    private var inboxWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    /// Wakes every channel.next that is waiting: the inbox got entries or the app was unlocked.
+    func inboxChanged() {
+        let waiters = inboxWaiters
+        inboxWaiters = [:]
+        for waiter in waiters.values { waiter.resume() }
+    }
+
+    private func waitForInbox(upTo seconds: TimeInterval) async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                inboxWaiters[id] = continuation
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(seconds))
+                    self?.inboxWaiters.removeValue(forKey: id)?.resume()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.inboxWaiters.removeValue(forKey: id)?.resume() }
         }
     }
 
     /// The entries that belong to a chosen conversation of an account AI assistants may see.
     nonisolated static func channelEvents(_ entries: [InboxEntry], rules: [ChannelRule], accounts: [Account]) -> [[String: Any]] {
         let byID = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Folded once per call and per entry: a page can hold 200 entries for many rules.
+        let keyed = rules.map { (rule: $0, key: ChannelRule.key($0.conversation)) }.filter { !$0.key.isEmpty }
         return entries.compactMap { entry in
-            guard let account = byID[entry.accountID],
-                  let rule = rules.first(where: { $0.matches(accountID: entry.accountID, title: entry.title) }) else { return nil }
+            guard let account = byID[entry.accountID] else { return nil }
+            let candidates = keyed.filter { $0.rule.accountID == entry.accountID }
+            guard !candidates.isEmpty else { return nil }
+            let title = ChannelRule.key(entry.title)
+            guard let rule = candidates.first(where: { $0.key == title })?.rule else { return nil }
             return [
                 "id": entry.id,
                 "rule": rule.id.uuidString,
@@ -442,7 +478,7 @@ final class RemoteControl {
                 "manageApp": model.settings.controlManageApp,
             ],
             "channel": [
-                "enabled": model.settings.channelEnabled && model.settings.controlReadMessages,
+                "enabled": Self.permissionError("channel.next", model.settings) == nil,
                 "conversations": model.settings.channelRules.filter { rule in visible.contains { $0.id == rule.accountID } }.count,
             ],
             "focusSchedulesActive": model.activeFocusSchedules.map(\.name),

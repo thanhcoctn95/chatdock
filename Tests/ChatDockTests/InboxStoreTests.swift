@@ -54,6 +54,9 @@ final class InboxStoreTests: XCTestCase {
         let titles = store.recentTitles(limit: 10)
         XCTAssertEqual(titles.map(\.title), ["Nhóm A", "Nhóm A", "Nhóm B"])
         XCTAssertEqual(titles.map(\.accountID), [one, two, one])
+        let since = store.recentTitles(limit: 10, since: Date(timeIntervalSince1970: 220))
+        XCTAssertEqual(since.map(\.title), ["Nhóm A", "Nhóm A"])
+        XCTAssertEqual(since.map(\.accountID), [one, two])
     }
 
     func testUsesFullTextSearch() {

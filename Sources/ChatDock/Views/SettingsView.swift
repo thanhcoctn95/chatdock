@@ -1125,7 +1125,7 @@ private struct ControlSettings: View {
             }
             .disabled(!enabled)
 
-            ChannelSection()
+            ChannelSection(copied: copied, copy: copy)
 
             Section {
                 Picker("Trình AI", selection: $client) {
@@ -1291,13 +1291,14 @@ private struct ChannelSection: View {
     @State private var typing = false
     @State private var typedAccount: UUID?
     @State private var typedName = ""
-    @State private var copied = false
+    let copied: String?
+    let copy: (String, String) -> Void
 
     static let launchCommand = "claude --dangerously-load-development-channels server:chatdock"
 
     private var settings: AppSettings { model.settings }
     private var usable: Bool { settings.allowControl && settings.controlReadMessages }
-    private var visibleAccounts: [Account] { model.accounts.filter { !settings.controlHiddenAccounts.contains($0.id) } }
+    private var visibleAccounts: [Account] { RemoteControl.visible(model.accounts, hidden: settings.controlHiddenAccounts) }
 
     var body: some View {
         Section {
@@ -1329,12 +1330,8 @@ private struct ChannelSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                 CodeBlock(text: Self.launchCommand)
                 HStack {
-                    Button("Chép") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(Self.launchCommand, forType: .string)
-                        copied = true
-                    }
-                    if copied { Text("Đã chép").foregroundStyle(.secondary) }
+                    Button("Chép") { copy(Self.launchCommand, "channel") }
+                    if copied == "channel" { Text("Đã chép").foregroundStyle(.secondary) }
                 }
             }
             .padding(.vertical, 4)
@@ -1424,7 +1421,7 @@ private struct ChannelSection: View {
     }
 
     private func reload() {
-        suggestions = model.inbox.recentTitles(limit: 200)
+        suggestions = model.inbox.recentTitles(limit: 200, since: Date().addingTimeInterval(-14 * 86_400))
     }
 }
 

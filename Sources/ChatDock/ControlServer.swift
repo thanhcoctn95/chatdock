@@ -49,6 +49,13 @@ final class ControlServer: @unchecked Sendable {
         var pending = 0
         /// The peer has closed its side and will send nothing more.
         var finished = false
+        /// Running channel.next long polls, stopped when the peer goes away.
+        var polls: [UUID: Task<Void, Never>] = [:]
+
+        func stopPolls() {
+            for poll in polls.values { poll.cancel() }
+            polls.removeAll()
+        }
 
         init(_ connection: NWConnection) {
             self.connection = connection
@@ -88,7 +95,10 @@ final class ControlServer: @unchecked Sendable {
         queue.sync {
             listener?.cancel()
             listener = nil
-            for client in clients.values { client.connection.cancel() }
+            for client in clients.values {
+                client.stopPolls()
+                client.connection.cancel()
+            }
             clients.removeAll()
         }
         unlink(socketPath)
@@ -104,6 +114,7 @@ final class ControlServer: @unchecked Sendable {
                 connection.cancel()
             case .cancelled:
                 connection.stateUpdateHandler = nil
+                self?.clients[key]?.stopPolls()
                 self?.clients[key] = nil
             default: break
             }
@@ -128,7 +139,10 @@ final class ControlServer: @unchecked Sendable {
             }
             if complete {
                 // A client that half-closes still gets its replies; the connection closes after the last one.
+                // chatdock-mcp never half-closes, so an end of input during a long poll means it is gone, and
+                // the poll would only keep checking the inbox for nobody.
                 client.finished = true
+                client.stopPolls()
                 self.closeIfDone(client)
                 return
             }
@@ -153,7 +167,8 @@ final class ControlServer: @unchecked Sendable {
         let params = request["params"] as? [String: Any] ?? [:]
         let handler = handler
         client.pending += 1
-        Task {
+        let poll = UUID()
+        let task = Task {
             var result: [String: Any] = ["id": id]
             do {
                 result["result"] = try await handler(method, params)
@@ -164,11 +179,14 @@ final class ControlServer: @unchecked Sendable {
             }
             let reply = result
             self.queue.async {
+                client.polls[poll] = nil
                 self.reply(reply, to: client)
                 client.pending -= 1
                 self.closeIfDone(client)
             }
         }
+        // Only long polls: a send may already be waiting for the user's confirmation and must finish.
+        if method == "channel.next" { client.polls[poll] = task }
     }
 
     /// Runs on `queue`.

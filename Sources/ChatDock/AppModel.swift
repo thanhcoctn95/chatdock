@@ -40,6 +40,10 @@ final class AppModel: ObservableObject {
             if settings.cacheLimitMB != oldValue.cacheLimitMB { Task { await trimCacheIfNeeded() } }
             if settings.appAppearance != oldValue.appAppearance { NSApp.appearance = settings.appAppearance.nsAppearance }
             if settings.allowControl != oldValue.allowControl { applyControlSetting() }
+            if RemoteControl.permissionError("channel.next", settings) == nil,
+               RemoteControl.permissionError("channel.next", oldValue) != nil {
+                channelFloor = inbox.latestID()
+            }
         }
     }
     @Published private(set) var workspaces: [Workspace] = []
@@ -232,6 +236,9 @@ final class AppModel: ObservableObject {
 
     @Published private var controlServer: ControlServer?
     private(set) lazy var remoteControl = RemoteControl(model: self)
+    /// The inbox's newest id when AI assistants last got access to new messages; channel.next never
+    /// hands over anything older, so turning the feature off and on again skips what came meanwhile.
+    private(set) var channelFloor: Int64 = 0
     var controlSocketURL: URL { paths.support.appendingPathComponent(ControlChannel.socketName) }
     var controlActive: Bool { controlServer != nil }
     /// What AI assistants did recently, newest first; kept in memory only.
@@ -1052,6 +1059,7 @@ final class AppModel: ObservableObject {
     func refreshInbox() {
         inboxUnread = inbox.unreadCount()
         inboxRevision += 1
+        remoteControl.inboxChanged()
     }
 
     func downloadFinished(accountID: UUID, filename: String?) {
@@ -1255,6 +1263,7 @@ final class AppModel: ObservableObject {
             window?.makeFirstResponder(nil)
         } else {
             lastInteraction = Date()
+            remoteControl.inboxChanged()
         }
         log.write(value ? "app.locked" : "app.unlocked")
         updateActivity()
@@ -1519,6 +1528,8 @@ final class AppModel: ObservableObject {
             let profile = try JSONDecoder().decode(Profile.self, from: data)
             accounts = profile.accounts
             settings = profile.settings
+            // Loading is not the user allowing access just now: what was held while locked still goes out.
+            channelFloor = 0
             selectedID = profile.selectedID
             pendingStoreRemovals = profile.pendingStoreRemovals
             workspaces = profile.workspaces

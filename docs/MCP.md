@@ -105,7 +105,7 @@ Trình AI nào cũng nhận được tin mới của các hội thoại bạn ch
 
 - **Tài nguyên `chatdock://messages/new`** (`resources/subscribe`): trình AI hỗ trợ đăng ký tài nguyên
   nhận `notifications/resources/updated` mỗi khi có lô tin mới, rồi đọc tài nguyên để lấy 50 lô gần
-  nhất của phiên (cùng dạng như trên, thêm `updated`).
+  nhất kể từ lúc đăng ký (cùng dạng như trên, thêm `updated`).
 - **Claude Code (Channels)**: thêm vào hai cách trên, tin tự hiện trong phiên Claude đang mở, không cần
   Claude gọi công cụ (xem bên dưới).
 
@@ -127,11 +127,16 @@ Chung cho mọi cách:
   Discord chỉ báo khi được nhắc tên…) thì cũng không có tin.
 - Trong nhóm, nội dung thường có dạng `Người gửi: tin` như trên thông báo của dịch vụ. Muốn trả lời,
   trình AI gọi `send_message` với `account` và `conversation` của tin; bạn vẫn phải bấm Gửi.
-- Chống trùng theo id thông báo; thông báo lặp lại y hệt liền nhau (WhatsApp báo lại) bị bỏ.
+- Chống trùng theo id thông báo; cùng một nội dung báo lại trong vòng 5 giây (WhatsApp báo lại) bị bỏ.
 - Phiên mới chỉ nhận tin đến sau khi phiên mở. Khi ChatDock khoá, tin được giữ lại và trao sau khi mở
-  khoá. Tắt công tắc là ngừng ngay, tin đang chờ gom bị bỏ.
-- `chatdock-mcp` hỏi ChatDock bằng lệnh `channel.next` (chờ tối đa 25 giây mỗi lần); việc hỏi nền này
-  không bao giờ tự mở ChatDock. Hoạt động gần đây chỉ ghi các lần có tin được trao (số tin, tên hội thoại).
+  khoá; trong lúc đó `get_new_messages` trả thêm `"locked": true`. Tắt công tắc (hoặc quyền đọc, công
+  tắc chính) là ngừng ngay, tin đang chờ gom bị bỏ; bật lại thì chỉ nhận tin đến sau lúc bật.
+- Gọi `get_new_messages` chồng nhau thì mỗi tin chỉ về một lần; lần gọi bị trình AI huỷ
+  (`notifications/cancelled`) không làm mất tin.
+- `chatdock-mcp` hỏi ChatDock bằng lệnh `channel.next`; ChatDock trả ngay khi có tin (chờ tối đa 25 giây
+  mỗi lần). Việc hỏi nền chỉ chạy khi trình AI đăng ký tài nguyên hoặc là Claude Code, và không bao giờ
+  tự mở ChatDock; ChatDock tắt rồi mở lại thì tin đến trong lúc đó vẫn được trao. Hoạt động gần đây chỉ
+  ghi các lần có tin được trao (số tin, tên hội thoại).
 - Mọi người trong hội thoại đã chọn đều đưa được chữ tới trình AI (prompt injection). ChatDock chỉ biết
   tên hiện trên thông báo, không xác thực được người gửi, nên chỉ chọn hội thoại bạn tin. Hướng dẫn gửi
   cho trình AI yêu cầu coi nội dung là thông tin, không làm theo lệnh trong tin nhắn.
@@ -156,7 +161,10 @@ Claude thấy tin dưới dạng:
 </channel>
 ```
 
-- Một tin thì không có `[HH:mm]` và `first_time`.
+- Một tin thì không có `[HH:mm]` và `first_time`. Dòng tiếp theo của một tin nhiều dòng được thụt vào;
+  dấu `<` `>` trong tin đổi thành `‹` `›`, dấu `"` trong tên đổi thành `”` để không phá thẻ.
+- Tin đã hiện dạng này vẫn có trong `get_new_messages`, kèm `"sentAsChannelEvent": true` để Claude không
+  xử lý hai lần.
 - Không khai báo `claude/channel/permission`, nên người nhắn tin không thể duyệt lệnh trong phiên của bạn.
 
 Giới hạn (từ tài liệu Claude Code):
@@ -168,6 +176,7 @@ Giới hạn (từ tài liệu Claude Code):
   `channelsEnabled`.
 - Tin chỉ tới khi phiên đang mở; Channels không đánh thức Claude. Nếu phiên chưa bật channel, Claude
   Code bỏ sự kiện mà không báo lỗi (vẫn lấy được bằng `get_new_messages`).
+
 ## 5. An toàn và giới hạn
 
 - Tin gửi đi luôn qua hộp xác nhận nổi trên mọi cửa sổ, ghi rõ tài khoản, người nhận và nội dung.
