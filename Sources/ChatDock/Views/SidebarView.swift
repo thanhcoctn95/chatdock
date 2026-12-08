@@ -222,17 +222,26 @@ private struct SidebarAccountButton: View {
             }
     }
 
+    private static let ringGap: CGFloat = 4
+
     private func compactTile(selected: Bool, asleep: Bool, badge: Int) -> some View {
         VStack(spacing: 4) {
             tile(size: 44, asleep: asleep)
                 .overlay(alignment: .topTrailing) {
                     if badge > 0 { CountBadge(count: badge).offset(x: 8, y: -7) }
                 }
-                .padding(3)
-                .background(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2.5)
-                )
+                .padding(Self.ringGap)
+                .background {
+                    // Concentric with the tile; the tint fills the corners left by round logos.
+                    if selected {
+                        RoundedRectangle(cornerRadius: 44 * 0.25 + Self.ringGap, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.22))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 44 * 0.25 + Self.ringGap, style: .continuous)
+                                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                            }
+                    }
+                }
             Text(account.name)
                 .font(.system(size: 10, weight: selected ? .semibold : .regular))
                 .foregroundStyle(selected ? .primary : .secondary)
