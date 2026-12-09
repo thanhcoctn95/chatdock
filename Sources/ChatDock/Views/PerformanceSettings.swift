@@ -1,6 +1,4 @@
-import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Settings › Hiệu năng: memory and CPU per account, hangs, crashes, page errors and timings,
 /// all measured on this Mac.
@@ -105,7 +103,10 @@ struct PerformanceSettings: View {
 
             Section {
                 HStack {
-                    Button("Xuất báo cáo…") { export() }.disabled(report == nil)
+                    Button("Xuất báo cáo…") {
+                        if let report { model.exportPerformance(report, hours: hours) }
+                    }
+                    .disabled(report == nil)
                     Button("Xoá số liệu…", role: .destructive) { confirmClear = true }
                 }
             } footer: {
@@ -152,13 +153,13 @@ struct PerformanceSettings: View {
     }
 
     private func name(of account: UUID?) -> String {
-        account.flatMap { id in model.accounts.first { $0.id == id }?.name } ?? "Tài khoản đã xoá"
+        account.flatMap(model.account)?.name ?? "Tài khoản đã xoá"
     }
 
     @ViewBuilder
     private func processRow(_ stats: PerformanceReport.ProcessStats, report: PerformanceReport) -> some View {
-        let account = UUID(uuidString: stats.process).flatMap { id in model.accounts.first { $0.id == id } }
-        let live = report.to.timeIntervalSince(stats.latestTime) < 180
+        let account = UUID(uuidString: stats.process).flatMap(model.account)
+        let live = report.isLive(stats)
         HStack(spacing: 10) {
             if let account {
                 AccountTile(account: account, size: 26)
@@ -169,8 +170,8 @@ struct PerformanceSettings: View {
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(PerformanceReport.processTitle(stats.process) { id in model.accounts.first { $0.id == id }?.name })
-                Text(details(stats, live: live)).font(.caption).foregroundStyle(.secondary)
+                Text(PerformanceReport.processTitle(stats.process) { model.account($0)?.name })
+                Text(details(stats)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Sparkline(values: stats.series.map(Double.init))
@@ -182,7 +183,7 @@ struct PerformanceSettings: View {
         }
     }
 
-    private func details(_ stats: PerformanceReport.ProcessStats, live: Bool) -> String {
+    private func details(_ stats: PerformanceReport.ProcessStats) -> String {
         var parts = ["TB \(Self.memory(stats.average))", "cao nhất \(Self.memory(stats.peak))"]
         if let cpu = stats.cpuAverage { parts.append("CPU TB \(Self.percent(cpu))") }
         if let peak = stats.cpuPeak, peak >= 20 { parts.append("cao nhất \(Self.percent(peak))") }
@@ -208,28 +209,14 @@ struct PerformanceSettings: View {
     private static func summary(_ event: PerfEvent) -> String {
         switch event.kind {
         case .hang:
-            return [event.duration.map(seconds) ?? "", PerformanceReport.operationTitle(event.name)].filter { !$0.isEmpty }.joined(separator: " ")
+            let when = [event.duration.map(seconds) ?? "", PerformanceReport.operationTitle(event.name)].filter { !$0.isEmpty }.joined(separator: " ")
+            return [when, event.detail].filter { !$0.isEmpty }.joined(separator: " · ")
         case .reload:
-            let reasons = ["stuck": "trang kẹt ở màn chờ", "realtime": "mất kết nối trực tiếp", "retry": "thử lại sau lỗi tải",
-                           "network.failed": "mạng có lại", "network.outage": "mạng có lại sau khi mất lâu", "proxy": "proxy hoạt động lại"]
-            return reasons[event.name] ?? event.name
+            return PerformanceReport.reloadTitle(event.name)
         case .crash:
             return ([event.name] + [event.detail]).filter { !$0.isEmpty }.joined(separator: "\n")
         default:
             return [event.name, event.detail].filter { !$0.isEmpty }.joined(separator: " · ")
-        }
-    }
-
-    private func export() {
-        guard let report else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "ChatDock-hieu-nang-\(Date().formatted(.iso8601.year().month().day())).json"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let accounts = Dictionary(model.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let json = report.json(hours: hours) { id in accounts[id].map { (name: $0.name, service: $0.service.name) } }
-        if let data = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-            try? data.write(to: url)
         }
     }
 

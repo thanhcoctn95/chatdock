@@ -827,6 +827,8 @@ struct Profile: Codable {
     var currentWorkspaceID: UUID?
     /// Awake when last saved, most recently used first.
     var awakeAccountIDs: [UUID] = []
+    /// Accounts whose page has opened a WebSocket at some point.
+    var realtimeAccountIDs: [UUID] = []
 
     init() {}
 
@@ -839,6 +841,7 @@ struct Profile: Codable {
         workspaces = try c.decodeIfPresent([Workspace].self, forKey: .workspaces) ?? []
         currentWorkspaceID = try c.decodeIfPresent(UUID.self, forKey: .currentWorkspaceID)
         awakeAccountIDs = try c.decodeIfPresent([UUID].self, forKey: .awakeAccountIDs) ?? []
+        realtimeAccountIDs = try c.decodeIfPresent([UUID].self, forKey: .realtimeAccountIDs) ?? []
     }
 
     /// Accounts shown in the sidebar for a workspace; a missing workspace shows everything.

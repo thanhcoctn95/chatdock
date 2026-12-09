@@ -370,6 +370,8 @@ final class AppModel: ObservableObject {
             selectedID = accounts.isEmpty ? nil : accounts[min(index, accounts.count - 1)].id
         }
         inbox.delete(account: id)
+        performance.delete(account: id)
+        realtimeAccounts.remove(id)
         notifier.removeAll(accountID: id)
         AccountIcons.remove(id)
         ProxyKeychain.setPassword(nil, for: id)
@@ -923,6 +925,22 @@ final class AppModel: ObservableObject {
         withAnimation(.easeInOut(duration: 0.18)) { settings = changed }
     }
 
+    /// The narrow sidebar's grid, also while the wide sidebar is shown.
+    var sidebarLayout: SidebarLayout {
+        let width = settings.sidebarExpanded ? SidebarLayout.clamp(settings.sidebarWidth, expanded: false) : sidebarWidth
+        return SidebarLayout(width: width, icon: settings.sidebarIconSize, names: settings.sidebarNames)
+    }
+
+    /// Changes the narrow sidebar's grid and sets the width that fits it; what is not given stays.
+    func setSidebarGrid(columns: Int? = nil, icon: CGFloat? = nil, names: Bool? = nil) {
+        let columns = columns ?? sidebarLayout.columns
+        let icon = min(max(icon ?? settings.sidebarIconSize, SidebarLayout.iconSizes.lowerBound), SidebarLayout.iconSizes.upperBound)
+        let names = names ?? settings.sidebarNames
+        if icon != settings.sidebarIconSize { settings.sidebarIconSize = icon.rounded() }
+        if names != settings.sidebarNames { settings.sidebarNames = names }
+        setSidebar(expanded: false, width: SidebarLayout.width(columns: columns, icon: icon, names: names))
+    }
+
     func reloadSelected() { selectedID.map(reload) }
     func goBack() { selectedSession?.webView.goBack() }
     func goForward() { selectedSession?.webView.goForward() }
@@ -1232,13 +1250,13 @@ final class AppModel: ObservableObject {
 
     /// Accounts whose page has opened a WebSocket at some point, kept across launches: for them a
     /// page without one after loading is stuck. Pages that talk from a worker never show up here.
-    private lazy var realtimeAccounts: Set<UUID> = Set(
-        (UserDefaults.standard.stringArray(forKey: "realtimeAccounts") ?? []).compactMap(UUID.init(uuidString:))
-    )
+    private var realtimeAccounts: Set<UUID> = []
+    /// Where older versions kept `realtimeAccounts`; read until the profile has been saved once.
+    private static let legacyRealtimeKey = "realtimeAccounts"
 
     func noteRealtime(_ id: UUID) {
-        guard realtimeAccounts.insert(id).inserted else { return }
-        UserDefaults.standard.set(realtimeAccounts.map(\.uuidString).sorted(), forKey: "realtimeAccounts")
+        guard accounts.contains(where: { $0.id == id }), realtimeAccounts.insert(id).inserted else { return }
+        saveProfile()
     }
 
     /// Every 30 s: retries pages whose load failed and reloads pages whose live connection died.
@@ -1253,11 +1271,10 @@ final class AppModel: ObservableObject {
                 }
                 continue
             }
-            if realtimeAccounts.contains(id),
+            // A page being looked at is left alone: it may be a sign-in form someone is filling in.
+            if realtimeAccounts.contains(id), !isViewing(id),
                ConnectionWatch.stuck(finishedAt: session.finishedAt, lastReload: session.lastAutoReload,
-                                     hadSocket: session.hadSocket, attempts: session.stuckReloads, now: now),
-               // A page being looked at may be a sign-in form someone is filling in.
-               !isViewing(id) || now.timeIntervalSince(lastInteraction) >= 20 {
+                                     hadSocket: session.hadSocket, attempts: session.stuckReloads, now: now) {
                 autoReload(id, reason: "stuck")
                 continue
             }
@@ -1482,6 +1499,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func exportPerformance(_ report: PerformanceReport, hours: Int) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "ChatDock hiệu năng \(Self.fileDate()).json"
+        panel.allowedContentTypes = [.json]
+        panel.message = "Tệp gồm số đo RAM, CPU, sự cố và tốc độ kèm tên tài khoản. Không có nội dung tin nhắn."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try JSONSerialization.data(
+                withJSONObject: report.json(hours: hours, accounts: accounts),
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            try data.write(to: url, options: .atomic)
+            log.write("performance.exported", ["hours": hours])
+        } catch {
+            showError("Không xuất được báo cáo hiệu năng", error.localizedDescription)
+        }
+    }
+
     func importSettings() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
@@ -1593,6 +1628,9 @@ final class AppModel: ObservableObject {
             workspaces = profile.workspaces
             currentWorkspaceID = workspaces.contains { $0.id == profile.currentWorkspaceID } ? profile.currentWorkspaceID : nil
             awakeAtLastQuit = profile.awakeAccountIDs
+            let legacy = (UserDefaults.standard.stringArray(forKey: Self.legacyRealtimeKey) ?? []).compactMap(UUID.init(uuidString:))
+            let known = Set(accounts.map(\.id))
+            realtimeAccounts = Set(profile.realtimeAccountIDs + legacy).intersection(known)
         } catch {
             log.write("profile.decode.failed", ["error": "\(error)"])
             try? FileManager.default.copyItem(at: paths.profile, to: paths.profile.appendingPathExtension("broken"))
@@ -1610,10 +1648,11 @@ final class AppModel: ObservableObject {
         profile.awakeAccountIDs = sessions.filter { $0.key != checking?.id }
             .sorted { $0.value.lastActive > $1.value.lastActive }
             .map(\.key)
+        profile.realtimeAccountIDs = realtimeAccounts.sorted { $0.uuidString < $1.uuidString }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(profile) else { return }
-        try? data.write(to: paths.profile, options: .atomic)
+        guard let data = try? encoder.encode(profile), (try? data.write(to: paths.profile, options: .atomic)) != nil else { return }
+        UserDefaults.standard.removeObject(forKey: Self.legacyRealtimeKey)
     }
 }
 

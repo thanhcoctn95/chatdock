@@ -203,11 +203,8 @@ final class RemoteControl {
             return try await channelNext(params, model)
         case "performance.report":
             let hours = min(max((params["hours"] as? NSNumber)?.intValue ?? 24, 1), 168)
-            let report = await model.performance.report(hours: hours)
-            let accounts = Dictionary(model.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            return report.json(hours: hours, hidden: model.settings.controlHiddenAccounts) { id in
-                accounts[id].map { (name: $0.name, service: $0.service.name) }
-            }
+            let report = await model.performance.report(hours: hours, hiding: model.settings.controlHiddenAccounts)
+            return report.json(hours: hours, accounts: model.accounts)
         case "messages.send":
             let account = try resolve(params["account"], in: model)
             let text = (params["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

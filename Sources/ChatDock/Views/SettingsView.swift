@@ -196,9 +196,7 @@ private struct GeneralSettings: View {
                 Toggle("Hiện tổng số tin chưa đọc trên Dock", isOn: $model.settings.dockBadge)
                 Toggle("Thanh bên mở rộng (tên và trạng thái tài khoản)", isOn: $model.settings.sidebarExpanded)
                 Group {
-                    let layout = SidebarLayout(
-                        width: model.settings.sidebarWidth, icon: model.settings.sidebarIconSize, names: model.settings.sidebarNames
-                    )
+                    let layout = model.sidebarLayout
                     Picker("Số biểu tượng mỗi hàng", selection: Binding(
                         get: { layout.columns },
                         set: { model.setSidebarGrid(columns: $0) }
@@ -213,7 +211,7 @@ private struct GeneralSettings: View {
                                 in: Double(SidebarLayout.iconSizes.lowerBound)...Double(SidebarLayout.iconSizes.upperBound)
                             )
                             .frame(width: 170)
-                            Text("\(Int(layout.tile)) pt").foregroundStyle(.secondary).monospacedDigit()
+                            Text("\(Int(model.settings.sidebarIconSize)) pt").foregroundStyle(.secondary).monospacedDigit()
                                 .frame(width: 50, alignment: .leading)
                         }
                     }
@@ -227,10 +225,11 @@ private struct GeneralSettings: View {
                                 value: Binding(get: { model.settings.sidebarWidth }, set: { model.settings.sidebarWidth = $0.rounded() }),
                                 in: Double(SidebarLayout.narrowWidths.lowerBound)...Double(SidebarLayout.narrowWidths.upperBound)
                             )
-                            .frame(width: 170)
+                            .frame(width: 140)
                             Text(layout.summary)
                                 .foregroundStyle(.secondary)
-                                .frame(width: 180, alignment: .leading)
+                                .lineLimit(1)
+                                .frame(width: 210, alignment: .leading)
                         }
                     }
                 }
@@ -1145,7 +1144,7 @@ private struct ControlSettings: View {
             } header: {
                 Text("Trình AI được làm gì")
             } footer: {
-                Text("Xem trạng thái và danh sách tài khoản luôn được phép. Mỗi tin trình AI muốn gửi đều hiện hộp xác nhận ghi rõ người nhận và nội dung; tin chỉ đi khi bạn bấm “Gửi”, không bấm trong 2 phút thì tự huỷ.")
+                Text("Xem trạng thái, danh sách tài khoản và báo cáo hiệu năng luôn được phép. Mỗi tin trình AI muốn gửi đều hiện hộp xác nhận ghi rõ người nhận và nội dung; tin chỉ đi khi bạn bấm “Gửi”, không bấm trong 2 phút thì tự huỷ.")
                     .settingsFooter()
             }
             .disabled(!enabled)

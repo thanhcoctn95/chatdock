@@ -19,7 +19,8 @@ Mở **Cài đặt › Trình AI (MCP)**:
   - *Gửi tin nhắn*: `send_message` (luôn hỏi bạn trước).
   - *Điều khiển app*: mở, đánh thức, cho ngủ, tải lại tài khoản, Không làm phiền, đánh dấu thông
     báo đã đọc.
-  - Xem trạng thái và danh sách tài khoản luôn được phép.
+  - Xem trạng thái, danh sách tài khoản và báo cáo hiệu năng (`get_performance_report`) luôn được
+    phép.
 - **Tài khoản trình AI được dùng**: tắt một tài khoản là ẩn hẳn nó với trình AI (không có trong
   danh sách, không đọc được tin hay thông báo).
 - **Hoạt động gần đây**: các yêu cầu trình AI đã gửi (giờ, việc, tài khoản, kết quả). Chỉ giữ trong

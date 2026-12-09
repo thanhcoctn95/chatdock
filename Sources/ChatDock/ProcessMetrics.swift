@@ -37,8 +37,9 @@ struct ProcessUsage: Equatable {
 enum WebKitProcesses {
     enum Kind: String { case gpu, network }
 
-    static func shared(of owner: pid_t = getpid()) -> [(pid: pid_t, kind: Kind)] {
+    static func shared() -> [(pid: pid_t, kind: Kind)] {
         guard let responsible else { return [] }
+        let owner = getpid()
         let size = proc_listallpids(nil, 0)
         guard size > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(size) + 64)
@@ -62,19 +63,27 @@ enum WebKitProcesses {
         .map { unsafeBitCast($0, to: Responsible.self) }
 }
 
-/// Notices when the main thread stops answering: a background thread posts a block to it every
-/// half second and times how long the block waits.
+/// Notices when the main thread stops answering: a background thread keeps posting a block to it
+/// and times how long the block waits.
 final class HangWatchdog: @unchecked Sendable {
     /// Shorter stalls are not counted (Apple counts 250 ms and up as a hang; half a second is what
     /// people notice while typing or switching).
     static let threshold: TimeInterval = 0.5
+    /// Pause between probes. A hang is timed from the probe that caught it, so it reads at most
+    /// this much short.
+    static let probeInterval: TimeInterval = 0.25
 
+    /// After this long a hang is reported while still going on (`ongoing`), in case it never ends;
+    /// it is reported again once over.
+    private let ongoingAfter: TimeInterval
     private let lock = NSLock()
     private var running = false
     private var operation: String?
-    private let onHang: @Sendable (_ seconds: TimeInterval, _ operation: String?) -> Void
+    private let onHang: @Sendable (_ seconds: TimeInterval, _ operation: String?, _ ongoing: Bool) -> Void
 
-    init(onHang: @escaping @Sendable (_ seconds: TimeInterval, _ operation: String?) -> Void) {
+    init(ongoingAfter: TimeInterval = 10,
+         onHang: @escaping @Sendable (_ seconds: TimeInterval, _ operation: String?, _ ongoing: Bool) -> Void) {
+        self.ongoingAfter = ongoingAfter
         self.onHang = onHang
     }
 
@@ -106,11 +115,14 @@ final class HangWatchdog: @unchecked Sendable {
             DispatchQueue.main.async { answered.signal() }
             if answered.wait(timeout: sent + Self.threshold) == .timedOut {
                 let operation = currentOperation
-                answered.wait()
+                if answered.wait(timeout: sent + ongoingAfter) == .timedOut {
+                    onHang(ongoingAfter, operation, true)
+                    answered.wait()
+                }
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - sent.uptimeNanoseconds) / 1e9
-                onHang(seconds, operation)
+                onHang(seconds, operation, false)
             }
-            Thread.sleep(forTimeInterval: 0.5)
+            Thread.sleep(forTimeInterval: Self.probeInterval)
         }
     }
 }
@@ -122,10 +134,11 @@ struct CrashReport: Equatable {
     let exception: String
     let reason: String
     let frames: [String]
-    let file: String
+
+    private static let appName = "ChatDock"
 
     /// `.ips`: one JSON header line, then the JSON report.
-    static func parse(_ text: String, file: String, appName: String = "ChatDock") -> CrashReport? {
+    static func parse(_ text: String) -> CrashReport? {
         let parts = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2,
               let header = try? JSONSerialization.jsonObject(with: Data(parts[0].utf8)) as? [String: Any],
@@ -155,7 +168,7 @@ struct CrashReport: Equatable {
             time: time, process: process,
             exception: [exception["type"] as? String, exception["signal"] as? String].compactMap { $0 }.joined(separator: " "),
             reason: termination["indicator"] as? String ?? "",
-            frames: Array(frames), file: file
+            frames: Array(frames)
         )
     }
 }

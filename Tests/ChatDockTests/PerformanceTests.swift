@@ -27,7 +27,7 @@ final class PerformanceTests: XCTestCase {
             let data = try! JSONSerialization.data(withJSONObject: body)
             return header + "\n" + String(decoding: data, as: UTF8.self)
         }
-        let app = try XCTUnwrap(CrashReport.parse(ips("ChatDock", responsible: "ChatDock"), file: "a.ips"))
+        let app = try XCTUnwrap(CrashReport.parse(ips("ChatDock", responsible: "ChatDock")))
         XCTAssertEqual(app.process, "ChatDock")
         XCTAssertEqual(app.exception, "EXC_BAD_ACCESS SIGSEGV")
         XCTAssertEqual(app.reason, "Segmentation fault: 11")
@@ -36,10 +36,10 @@ final class PerformanceTests: XCTestCase {
         parts.year = 2026; parts.month = 12; parts.day = 9; parts.hour = 10; parts.minute = 11; parts.second = 12
         parts.timeZone = TimeZone(secondsFromGMT: 7 * 3600)
         XCTAssertEqual(app.time, Calendar(identifier: .gregorian).date(from: parts))
-        XCTAssertNotNil(CrashReport.parse(ips("com.apple.WebKit.WebContent", responsible: "ChatDock"), file: "b.ips"))
-        XCTAssertNil(CrashReport.parse(ips("com.apple.WebKit.WebContent", responsible: "Safari"), file: "c.ips"))
-        XCTAssertNil(CrashReport.parse(ips("Safari", responsible: "Safari"), file: "d.ips"))
-        XCTAssertNil(CrashReport.parse("not a report", file: "e.ips"))
+        XCTAssertNotNil(CrashReport.parse(ips("com.apple.WebKit.WebContent", responsible: "ChatDock")))
+        XCTAssertNil(CrashReport.parse(ips("com.apple.WebKit.WebContent", responsible: "Safari")))
+        XCTAssertNil(CrashReport.parse(ips("Safari", responsible: "Safari")))
+        XCTAssertNil(CrashReport.parse("not a report"))
     }
 
     func testStoreSummarisesAndPrunes() {
@@ -93,16 +93,34 @@ final class PerformanceTests: XCTestCase {
         XCTAssertEqual(overall?.p95, 10)
         XCTAssertEqual(report.timings.first { $0.account == account }?.max, 10)
 
-        let json = report.json(hours: 24) { id in id == account ? (name: "Zalo", service: "Zalo") : nil }
+        let zalo = Account(id: account, serviceID: "zalo", name: "Zalo")
+        let json = report.json(hours: 24, accounts: [zalo])
         XCTAssertTrue(JSONSerialization.isValidJSONObject(json))
         XCTAssertEqual((json["incidentCounts"] as? [String: Int])?["hang"], 2)
         XCTAssertEqual((json["processes"] as? [[String: Any]])?.first?["account"] as? String, "Zalo")
-        let hidden = report.json(hours: 24, hidden: [account]) { _ in (name: "Zalo", service: "Zalo") }
+        let hiddenReport = PerformanceReport.build(
+            samples: store.samples(since: now.addingTimeInterval(-30 * 86_400)),
+            events: store.events(since: now.addingTimeInterval(-60 * 86_400)),
+            from: now.addingTimeInterval(-86_400), to: now, hiding: [account]
+        )
+        XCTAssertTrue(hiddenReport.timings.isEmpty)
+        let hidden = hiddenReport.json(hours: 24, accounts: [zalo])
         XCTAssertTrue(JSONSerialization.isValidJSONObject(hidden))
         let text = String(decoding: try! JSONSerialization.data(withJSONObject: hidden), as: UTF8.self)
         XCTAssertFalse(text.contains("Zalo"))
         XCTAssertEqual((hidden["incidentCounts"] as? [String: Int])?["webCrash"], 0)
         XCTAssertEqual(hidden["memoryNowMB"] as? Double, 50)
+
+        let open = store.add(PerfEvent(time: now, kind: .hang, duration: 10, detail: "ongoing"))
+        XCTAssertGreaterThan(open, 0)
+        store.finish(row: open, duration: 42)
+        XCTAssertEqual(store.events(since: now.addingTimeInterval(-1)).first { $0.kind == .hang }?.duration, 42)
+        XCTAssertEqual(store.events(since: now.addingTimeInterval(-1)).first { $0.kind == .hang }?.detail, "")
+
+        store.delete(account: account)
+        XCTAssertFalse(store.samples(since: .distantPast).contains { $0.process == account.uuidString })
+        XCTAssertFalse(store.events(since: .distantPast).contains { $0.account == account })
+        XCTAssertTrue(store.samples(since: .distantPast).contains { $0.process == "app" })
 
         store.deleteAll()
         XCTAssertTrue(store.samples(since: .distantPast).isEmpty)
@@ -120,7 +138,8 @@ final class PerformanceTests: XCTestCase {
         let hang = expectation(description: "hang")
         let lock = NSLock()
         var reported: [(Double, String?)] = []
-        let watchdog = HangWatchdog { seconds, operation in
+        let watchdog = HangWatchdog { seconds, operation, ongoing in
+            XCTAssertFalse(ongoing)
             lock.withLock { reported.append((seconds, operation)) }
             hang.fulfill()
         }
@@ -137,6 +156,25 @@ final class PerformanceTests: XCTestCase {
         XCTAssertEqual(first?.1, "switch")
     }
 
+    func testWatchdogReportsAHangStillGoingOn() {
+        let ended = expectation(description: "ended")
+        let lock = NSLock()
+        var calls: [(Double, Bool)] = []
+        let watchdog = HangWatchdog(ongoingAfter: 1) { seconds, _, ongoing in
+            lock.withLock { calls.append((seconds, ongoing)) }
+            if !ongoing { ended.fulfill() }
+        }
+        watchdog.start()
+        defer { watchdog.stop() }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        Thread.sleep(forTimeInterval: 1.6)
+        wait(for: [ended], timeout: 3)
+        let seen = lock.withLock { calls }
+        XCTAssertEqual(seen.map(\.1), [true, false])
+        XCTAssertEqual(seen.first?.0, 1)
+        XCTAssertGreaterThanOrEqual(seen.last?.0 ?? 0, 1.3)
+    }
+
     func testScanFindsNewCrashReportsOnce() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("crashes-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -148,9 +186,12 @@ final class PerformanceTests: XCTestCase {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent("perf-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: support) }
-        let monitor = await PerformanceMonitor(url: support.appendingPathComponent("metrics.sqlite"), log: DiagnosticsLog(url: support.appendingPathComponent("d.jsonl")))
-        await monitor.scanCrashReports(folder: folder)
-        await monitor.scanCrashReports(folder: folder)
+        let monitor = await PerformanceMonitor(
+            url: support.appendingPathComponent("metrics.sqlite"), log: DiagnosticsLog(url: support.appendingPathComponent("d.jsonl")),
+            crashFolder: folder
+        )
+        await monitor.scanCrashReports()
+        await monitor.scanCrashReports()
         let report = await monitor.report(hours: 24 * 365 * 10)
         XCTAssertEqual(report.counts[.crash], 1)
         XCTAssertEqual(report.events.first?.name, "ChatDock")

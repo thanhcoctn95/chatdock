@@ -196,6 +196,7 @@ final class MaintenanceTests: XCTestCase {
         let json = #"{"accounts":[{"id":"B293574B-FC61-46B1-A2ED-64905D1BC1DE","serviceID":"telegram"}],"settings":{"dockBadge":false}}"#
         let profile = try JSONDecoder().decode(Profile.self, from: Data(json.utf8))
         XCTAssertEqual(profile.awakeAccountIDs, [])
+        XCTAssertEqual(profile.realtimeAccountIDs, [])
         XCTAssertTrue(profile.accounts[0].blockTrackers)
         XCTAssertFalse(profile.settings.blockTrackers)
         XCTAssertEqual(profile.settings.awakeLimit, 0)
@@ -204,6 +205,11 @@ final class MaintenanceTests: XCTestCase {
         XCTAssertEqual(profile.settings.sidebarWidth, 84)
         XCTAssertEqual(profile.settings.sidebarExpandedWidth, 224)
         XCTAssertNil(profile.settings.browserBundleID)
+
+        var saved = profile
+        saved.realtimeAccountIDs = [profile.accounts[0].id]
+        let round = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(round.realtimeAccountIDs, [profile.accounts[0].id])
     }
 
     // MARK: Diagnostics & versions

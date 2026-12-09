@@ -46,8 +46,10 @@ final class WebSession: NSObject {
     private var keepsRenderingWhenCovered = false
     /// When the main frame started loading, to time the load.
     private var navigationStartedAt: Date?
-    /// Script errors reported by the current document; the page shim caps them too.
+    /// Script errors reported by the current document, kept to `maxScriptErrors` even if the page
+    /// posts them itself.
     private var scriptErrors = 0
+    private static let maxScriptErrors = 10
 
     /// The WebContent process drawing this page (WebKit SPI); 0 when unknown.
     var processID: pid_t {
@@ -257,7 +259,7 @@ final class WebSession: NSObject {
     /// when nothing usable was ever shown (the very first load failed).
     func autoReload(fallback: URL, stuck: Bool = false) {
         lastAutoReload = Date()
-        stuckReloads = stuck ? stuckReloads + 1 : 0
+        if stuck { stuckReloads += 1 }
         resetRealtime()
         if let url = webView.url, Self.isWebScheme(url) { webView.reload() } else { load(fallback) }
     }
@@ -333,7 +335,7 @@ final class WebSession: NSObject {
                 silent: body["silent"] as? Bool ?? false
             )
         case "scriptError":
-            guard scriptErrors < 20 else { return }
+            guard scriptErrors < Self.maxScriptErrors else { return }
             scriptErrors += 1
             let message = String((body["message"] as? String ?? "").prefix(300))
             let source = String((body["source"] as? String ?? "").prefix(200))
@@ -529,6 +531,7 @@ extension WebSession: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         activeState = nil
         scriptErrors = 0
+        finishedAt = nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

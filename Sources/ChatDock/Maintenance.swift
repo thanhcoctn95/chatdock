@@ -283,7 +283,7 @@ enum VersionHistory {
             "Discord báo đúng tin chưa đọc: số tin nhắc tên và tin riêng, cùng chấm đỏ khi các server chỉ có tin mới không nhắc tên bạn.",
             "Thanh bên đổi được bố cục: nút lưới ở cuối thanh bên (hoặc Cài đặt › Chung, chuột phải vào thanh bên) chọn 1 đến 4 biểu tượng mỗi hàng, cỡ biểu tượng và có hiện tên hay không; kéo mép phải để đổi độ rộng, thanh bên mở rộng cũng kéo được.",
             "Trang hiệu năng (Cài đặt › Hiệu năng): RAM, CPU của từng tài khoản và tiến trình WebKit dùng chung đo mỗi phút, lần giao diện bị treo, crash, trang bị dừng, lỗi tải trang, lỗi script, lần tự tải lại, thời gian mở app và tải trang; chỉ lưu trên máy, xuất được báo cáo, trình AI xem bằng công cụ get_performance_report.",
-            "Trang kẹt ở màn chờ (ví dụ Messenger chỉ hiện logo Facebook) được tự tải lại sau 90 giây, rồi giãn dần tới 10 phút một lần.",
+            "Trang kẹt ở màn chờ (ví dụ Messenger chỉ hiện logo Facebook) được tự tải lại sau 90 giây, rồi giãn dần tới 10 phút một lần và dừng sau 8 lần (khoảng 1 giờ); trang bạn đang xem không bị tự tải lại.",
             "Tin mới cho trình AI: chọn các hội thoại cần theo dõi, mọi trình AI lấy tin mới của chúng bằng công cụ get_new_messages hoặc đăng ký tài nguyên chatdock://messages/new để được báo khi có tin; Claude Code còn tự hiện tin trong phiên đang mở (Channels). Không đánh dấu đã đọc bên dịch vụ.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [

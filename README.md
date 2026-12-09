@@ -21,7 +21,8 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
   khoá màn hình. Có thể làm mờ nội dung khi chuyển sang app khác và ẩn nội dung trong thông báo.
 - Cài đặt chia mục: Chung, Tài khoản & dịch vụ, Lưu trữ (dung lượng dữ liệu/cache từng tài khoản,
   xoá cache, đăng xuất), Thông báo, Tập trung, Phím tắt, Quyền riêng tư, Khoá app, Trình AI
-  (MCP), Giấy phép (miễn phí), Giới thiệu.
+  (MCP), Hiệu năng (RAM, CPU từng tài khoản, treo, crash, lỗi trang, tốc độ; chỉ lưu trên máy),
+  Giấy phép (miễn phí), Giới thiệu.
 - Nhóm làm việc: chia tài khoản thành nhóm (Bán hàng, Công việc…), chuyển nhóm ở đầu thanh bên hoặc
   bằng ⌃⌘0…⌃⌘9. Chấm đỏ cho biết nhóm khác có tin chưa đọc.
 - Proxy HTTP/SOCKS5 riêng cho từng tài khoản (mật khẩu lưu trong Chuỗi khoá). WebRTC có thể chỉ đi
@@ -47,7 +48,7 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 
 ChatDock có sẵn máy chủ MCP chuẩn (stdio) `chatdock-mcp`, dùng được với mọi trình AI hỗ trợ MCP
 (Claude, ChatGPT, Codex, Cursor, VS Code, Droid…): xem tài khoản, bật Không làm phiền, tìm thông báo,
-đọc và gửi tin (có hộp xác nhận) trên Zalo, Telegram, Messenger, WhatsApp. Bật, chọn quyền, chọn tài
+đọc và gửi tin (có hộp xác nhận) trên Zalo, Telegram, Messenger, WhatsApp, xem báo cáo hiệu năng. Bật, chọn quyền, chọn tài
 khoản và chép cấu hình trong Cài đặt › Trình AI (MCP). Hướng dẫn đầy đủ: [docs/MCP.md](docs/MCP.md).
 
 ## Build
@@ -84,7 +85,8 @@ Yêu cầu macOS 14 trở lên và Xcode/Swift 5.9 trở lên.
 ## Dữ liệu
 
 - `~/Library/Application Support/ChatDock/`: `profile.json`, `inbox.sqlite`, `diagnostics.jsonl`
-  (nhật ký sự kiện, không chứa nội dung tin nhắn), `control.sock` và `control-token` (cổng điều khiển
+  (nhật ký sự kiện, không chứa nội dung tin nhắn), `metrics.sqlite` (số đo hiệu năng: 7 ngày số đo,
+  30 ngày sự cố), `control.sock` và `control-token` (cổng điều khiển
   cho `chatdock-mcp`, chỉ có khi bật Trình AI (MCP)).
 - `~/Library/WebKit/vn.chatdock.ChatDock/`: cookie và dữ liệu đăng nhập của từng tài khoản.
 

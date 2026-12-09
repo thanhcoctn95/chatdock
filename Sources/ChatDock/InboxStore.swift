@@ -13,20 +13,13 @@ struct InboxEntry: Identifiable, Hashable {
     var picture: Data? = nil
 }
 
-private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-
 /// Local history of every notification the accounts produced, searchable without diacritics.
 final class InboxStore {
-    private var db: OpaquePointer?
+    private let db: SQLiteDatabase
     private(set) var hasFullTextSearch = false
 
     init(url: URL) {
-        if sqlite3_open(url.path, &db) != SQLITE_OK {
-            sqlite3_close(db)
-            db = nil
-            return
-        }
-        run("PRAGMA journal_mode=WAL")
+        db = SQLiteDatabase(url: url)
         run("""
             CREATE TABLE IF NOT EXISTS entries (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,8 +70,6 @@ final class InboxStore {
         hasFullTextSearch = true
     }
 
-    deinit { sqlite3_close(db) }
-
     static func fold(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .replacingOccurrences(of: "đ", with: "d")
@@ -94,7 +85,7 @@ final class InboxStore {
             [accountID.uuidString, serviceID, time.timeIntervalSince1970, title, body,
              Self.fold(title + "\n" + body), notificationID, isRead, picture as Any]
         )
-        return ok ? sqlite3_last_insert_rowid(db) : 0
+        return ok ? db.lastInsertID : 0
     }
 
     /// Every word must appear somewhere in the title or body, in any order, ignoring accents.
@@ -202,52 +193,18 @@ final class InboxStore {
         run("DELETE FROM entries WHERE time < ?", [Date().addingTimeInterval(-Double(keepDays) * 86_400).timeIntervalSince1970])
     }
 
-    private static func blob(_ stmt: OpaquePointer, _ column: Int32) -> Data? {
-        let count = Int(sqlite3_column_bytes(stmt, column))
-        guard count > 0, let bytes = sqlite3_column_blob(stmt, column) else { return nil }
-        return Data(bytes: bytes, count: count)
-    }
-
-    private static func text(_ stmt: OpaquePointer, _ column: Int32) -> String {
-        guard let raw = sqlite3_column_text(stmt, column) else { return "" }
-        return String(cString: raw)
-    }
+    private static func text(_ stmt: OpaquePointer, _ column: Int32) -> String { SQLiteDatabase.text(stmt, column) }
+    private static func blob(_ stmt: OpaquePointer, _ column: Int32) -> Data? { SQLiteDatabase.blob(stmt, column) }
 
     @discardableResult
     private func run(_ sql: String, _ binds: [Any] = [], row: ((OpaquePointer) -> Void)? = nil) -> Bool {
-        guard let db else { return false }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let stmt = statement else {
-            sqlite3_finalize(statement)
-            return false
-        }
-        defer { sqlite3_finalize(stmt) }
-        for (offset, value) in binds.enumerated() {
-            let index = Int32(offset + 1)
-            switch value {
-            case let value as String: sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT)
-            case let value as Double: sqlite3_bind_double(stmt, index, value)
-            case let value as Int64: sqlite3_bind_int64(stmt, index, value)
-            case let value as Int: sqlite3_bind_int64(stmt, index, Int64(value))
-            case let value as Bool: sqlite3_bind_int(stmt, index, value ? 1 : 0)
-            case let value as Data:
-                _ = value.withUnsafeBytes { sqlite3_bind_blob(stmt, index, $0.baseAddress, Int32(value.count), SQLITE_TRANSIENT) }
-            default: sqlite3_bind_null(stmt, index)
-            }
-        }
-        while true {
-            let code = sqlite3_step(stmt)
-            if code == SQLITE_ROW {
-                row?(stmt)
-            } else {
-                return code == SQLITE_DONE
-            }
-        }
+        db.run(sql, binds, row: row)
     }
 }
 
-/// Append-only event log. Never stores message titles or bodies.
-final class DiagnosticsLog {
+/// Append-only event log. Never stores message titles or bodies. Safe from any thread: the file is
+/// only touched on its own serial queue.
+final class DiagnosticsLog: @unchecked Sendable {
     private let url: URL
     private let queue = DispatchQueue(label: "chatdock.diagnostics")
     private let formatter = ISO8601DateFormatter()

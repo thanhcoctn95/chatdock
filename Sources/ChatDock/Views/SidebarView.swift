@@ -36,7 +36,7 @@ struct SidebarView: View {
                 .padding(.horizontal, expanded ? 8 : SidebarLayout.inset)
                 .frame(maxWidth: .infinity)
             }
-            .contextMenu { sizeMenu(expanded: expanded, width: width) }
+            .contextMenu { sizeMenu(expanded: expanded) }
 
             Divider().padding(.horizontal, 14)
             let tools = Group {
@@ -141,7 +141,7 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func sizeMenu(expanded: Bool, width: CGFloat) -> some View {
+    private func sizeMenu(expanded: Bool) -> some View {
         let layout = model.sidebarLayout
         Section("Số biểu tượng mỗi hàng") {
             ForEach(1...SidebarLayout.maxColumns, id: \.self) { columns in
@@ -169,25 +169,6 @@ struct SidebarView: View {
         ))
         Divider()
         Text("Kéo mép phải thanh bên để đổi độ rộng")
-    }
-}
-
-extension AppModel {
-    var sidebarLayout: SidebarLayout {
-        SidebarLayout(width: sidebarWidth, icon: settings.sidebarIconSize, names: settings.sidebarNames)
-    }
-
-    /// Changes the narrow sidebar's grid and sets the width that fits it; what is not given stays.
-    func setSidebarGrid(columns: Int? = nil, icon: CGFloat? = nil, names: Bool? = nil) {
-        let current = SidebarLayout(
-            width: SidebarLayout.clamp(settings.sidebarWidth, expanded: false),
-            icon: settings.sidebarIconSize, names: settings.sidebarNames
-        )
-        let icon = min(max(icon ?? settings.sidebarIconSize, SidebarLayout.iconSizes.lowerBound), SidebarLayout.iconSizes.upperBound)
-        let names = names ?? settings.sidebarNames
-        if icon != settings.sidebarIconSize { settings.sidebarIconSize = icon.rounded() }
-        if names != settings.sidebarNames { settings.sidebarNames = names }
-        setSidebar(expanded: false, width: SidebarLayout.width(columns: columns ?? current.columns, icon: icon, names: names))
     }
 }
 
@@ -249,15 +230,16 @@ private struct SidebarLayoutPopover: View {
         .frame(width: 260)
     }
 }
+
 /// How the narrow sidebar fits its width: icons of the chosen size, as many a row as fit (up to
 /// four), names under them when there is room.
 struct SidebarLayout: Equatable {
-    static let narrowWidths: ClosedRange<CGFloat> = 56...240
+    /// Wide enough for four of the biggest icons a row.
+    static let narrowWidths: ClosedRange<CGFloat> = 56...288
     static let wideWidths: ClosedRange<CGFloat> = 180...360
     static let iconSizes: ClosedRange<CGFloat> = 20...56
     static let defaultNarrow: CGFloat = 84
     static let defaultWide: CGFloat = 224
-    static let defaultIcon: CGFloat = 44
     static let iconPresets: [(name: String, size: CGFloat)] = [("Nhỏ", 28), ("Vừa", 36), ("Lớn", 44)]
     static let maxColumns = 4
     /// Space on each side of the icons.
@@ -272,7 +254,7 @@ struct SidebarLayout: Equatable {
     let tile: CGFloat
     let names: Bool
 
-    init(width: CGFloat, icon: CGFloat = defaultIcon, names showNames: Bool = true) {
+    init(width: CGFloat, icon: CGFloat, names showNames: Bool) {
         let content = Self.clamp(width, expanded: false) - 2 * Self.inset
         let wanted = min(max(icon, Self.iconSizes.lowerBound), Self.iconSizes.upperBound)
         columns = min(Self.maxColumns, max(1, Int(content / Self.cellNeeded(icon: wanted, names: showNames))))
@@ -304,6 +286,7 @@ struct SidebarLayout: Equatable {
         "\(columns) cột · biểu tượng \(Int(tile)) pt" + (names ? " · có tên" : "")
     }
 }
+
 /// The sidebar's right edge: drag to change its width, double-click for the default.
 private struct SidebarResizeHandle: View {
     @EnvironmentObject private var model: AppModel
@@ -345,6 +328,7 @@ private struct ResizeCursorArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { CursorView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
+
 /// Top of the sidebar: which workspace's accounts are shown, with a dot when another
 /// workspace has unread messages.
 private struct WorkspaceSwitcher: View {
