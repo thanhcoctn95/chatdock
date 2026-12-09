@@ -62,7 +62,7 @@ swift test               # test hộp thư (FTS5), nguồn tin nhắn, script đ
 
 Mở thẳng một màn hình để kiểm tra: `open /Applications/ChatDock.app --args -debugOpen settings:storage`
 (hoặc `add-service`, `inbox`, `palette`, `edit-account`, `find -debugFind <chữ>`, `settings:<mục>`,
-`toggle-sidebar`).
+`toggle-sidebar`, `drag -debugDrag x0,y0,x1,y1` để thử kéo chuột trong cửa sổ).
 Thêm `-debugSupportDir /tmp/thu-muc` để chạy với một hồ sơ thử thay vì hồ sơ thật. Với `install.sh`, đặt
 `CHATDOCK_APP_ARGS="-debugOpen settings"` và `CHATDOCK_OPEN_ARGS=-g` để mở dưới nền.
 

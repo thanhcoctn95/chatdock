@@ -3,8 +3,12 @@ import SwiftUI
 struct SidebarView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showingLayout = false
-    /// The account being dragged to a new place in the sidebar.
-    @State private var dragging: UUID?
+    /// The account being dragged to a new place in the sidebar; cleared when the drag ends or is cancelled.
+    @GestureState private var dragging: UUID?
+    /// Where each account tile (and the add button) sits, to tell which one the pointer is over.
+    @State private var tileFrames: [UUID: CGRect] = [:]
+    private static let addButtonKey = UUID()
+    private static let space = "sidebarAccounts"
 
     var body: some View {
         let expanded = model.settings.sidebarExpanded
@@ -37,6 +41,8 @@ struct SidebarView: View {
                 .padding(.vertical, 12)
                 .padding(.horizontal, expanded ? 8 : SidebarLayout.inset)
                 .frame(maxWidth: .infinity)
+                .coordinateSpace(name: Self.space)
+                .onPreferenceChange(TileFramesKey.self) { tileFrames = $0 }
             }
             .contextMenu { sizeMenu(expanded: expanded) }
 
@@ -112,11 +118,25 @@ struct SidebarView: View {
         let visible = model.visibleAccounts
         ForEach(Array(visible.enumerated()), id: \.element.id) { index, account in
             SidebarAccountButton(account: account, index: index, count: visible.count, expanded: expanded, layout: layout)
-                .onDrag {
-                    dragging = account.id
-                    return NSItemProvider(object: account.id.uuidString as NSString)
-                }
-                .onDrop(of: [.text], delegate: AccountDropDelegate(target: account.id, dragging: $dragging, model: model))
+                .reportsFrame(account.id, in: Self.space)
+                .scaleEffect(dragging == account.id ? 1.08 : 1)
+                .opacity(dragging == account.id ? 0.75 : 1)
+                .zIndex(dragging == account.id ? 1 : 0)
+                // A plain click never moves far enough to start this, so the button still gets it.
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.space))
+                        .updating($dragging) { _, state, _ in state = account.id }
+                        .onChanged { value in dragged(account.id, to: value.location) }
+                )
+        }
+    }
+
+    /// Moves the dragged account into the place of the tile under the pointer, as a list reorders
+    /// while you drag; over the add button it goes to the end.
+    private func dragged(_ id: UUID, to point: CGPoint) {
+        guard let target = tileFrames.first(where: { $0.key != id && $0.value.contains(point) })?.key else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            model.moveAccount(id, to: target == Self.addButtonKey ? nil : target)
         }
     }
 
@@ -145,7 +165,7 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .help(model.withShortcut("Thêm tài khoản", .addAccount))
-        .onDrop(of: [.text], delegate: AccountDropDelegate(target: nil, dragging: $dragging, model: model))
+        .reportsFrame(Self.addButtonKey, in: Self.space)
     }
 
     @ViewBuilder
@@ -239,24 +259,18 @@ private struct SidebarLayoutPopover: View {
     }
 }
 
-/// Reorders accounts while one is dragged over another; `target` nil is the add button (to the end).
-private struct AccountDropDelegate: DropDelegate {
-    let target: UUID?
-    @Binding var dragging: UUID?
-    let model: AppModel
-
-    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
-
-    func dropEntered(info: DropInfo) {
-        guard let dragging, dragging != target else { return }
-        withAnimation(.easeInOut(duration: 0.15)) { model.moveAccount(dragging, to: target) }
+private struct TileFramesKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue()) { $1 }
     }
+}
 
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-
-    func performDrop(info: DropInfo) -> Bool {
-        dragging = nil
-        return true
+private extension View {
+    func reportsFrame(_ id: UUID, in space: String) -> some View {
+        background(GeometryReader { geometry in
+            Color.clear.preference(key: TileFramesKey.self, value: [id: geometry.frame(in: .named(space))])
+        })
     }
 }
 

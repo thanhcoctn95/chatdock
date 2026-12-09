@@ -78,8 +78,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openPanelFromLaunchArgument()
     }
 
+    private func debugDrag(_ points: [Double]) {
+        guard let window = model.window else { return }
+        let height = window.frame.height
+        func post(_ type: NSEvent.EventType, _ x: Double, _ y: Double, after delay: Double) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard let event = NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: height - y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+                ) else { return }
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        post(.leftMouseDown, points[0], points[1], after: 0)
+        for step in 1...30 {
+            let t = Double(step) / 30
+            post(.leftMouseDragged, points[0] + (points[2] - points[0]) * t, points[1] + (points[3] - points[1]) * t, after: 0.1 + Double(step) * 0.03)
+        }
+        post(.leftMouseUp, points[2], points[3], after: 1.3)
+    }
+
     /// `open ChatDock.app --args -debugOpen add-service|settings[:section]|inbox|palette|edit-account|find|toggle-sidebar|downloads`
-    /// (find also takes `-debugFind <text>`) for screenshots and QA.
+    /// (find also takes `-debugFind <text>`, drag takes `-debugDrag x0,y0,x1,y1`) for screenshots and QA.
     private func openPanelFromLaunchArgument() {
         if let folder = UserDefaults.standard.string(forKey: "debugSnapshot"), !folder.isEmpty {
             let delay = max(UserDefaults.standard.double(forKey: "debugSnapshotDelay"), 5)
@@ -125,6 +146,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "edit-account": model.editingAccount = model.selectedAccount
         case "toggle-sidebar":
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [model] in model.toggleSidebar() }
+        case "drag":
+            // `-debugDrag x0,y0,x1,y1`: a mouse drag inside the main window (points from its top left).
+            let points = (UserDefaults.standard.string(forKey: "debugDrag") ?? "").split(separator: ",").compactMap { Double($0) }
+            guard points.count == 4 else { break }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.debugDrag(points) }
         case "find":
             model.findQuery = UserDefaults.standard.string(forKey: "debugFind") ?? ""
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [model] in
