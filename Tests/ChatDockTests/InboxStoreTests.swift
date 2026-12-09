@@ -106,11 +106,14 @@ final class InboxStoreTests: XCTestCase {
         add(store, "C", "tin ba", read: true)
 
         XCTAssertEqual(store.unreadCount(), 2)
+        XCTAssertEqual(store.unreadCounts(), [account: 2])
         XCTAssertEqual(store.list(search: "tin", unreadOnly: true).count, 2)
         store.markRead(id: first)
+        XCTAssertEqual(store.unreadCounts(), [account: 1])
         XCTAssertEqual(store.list(search: "tin", unreadOnly: true).map(\.title), ["B"])
         store.markRead(account: account)
         XCTAssertEqual(store.unreadCount(), 0)
+        XCTAssertEqual(store.unreadCounts(), [:])
     }
 
     func testDeletedEntriesLeaveTheIndex() {

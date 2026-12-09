@@ -69,6 +69,14 @@ final class AppModel: ObservableObject {
     /// Accounts with unread messages the page shows without a number (Discord servers where
     /// nobody mentioned you). Not counted in any total.
     @Published private(set) var unreadDot: Set<UUID> = []
+    /// What each page itself reports; `unread` may add the inbox for pages that report nothing.
+    private var pageUnread: [UUID: Int] = [:]
+    /// Pages that have shown an unread count this session, so their own count is trusted.
+    private var pageShowsCount: Set<UUID> = []
+    private var inboxUnreadByAccount: [UUID: Int] = [:]
+    /// Highest recent unread count per page, so a count that dips and comes back is not news.
+    private var unreadPeak: [UUID: (count: Int, at: Date)] = [:]
+    private var lastPageNotification: [UUID: Date] = [:]
     @Published private(set) var awake: Set<UUID> = []
     @Published private(set) var loading: Set<UUID> = []
     @Published private(set) var inboxUnread = 0
@@ -420,8 +428,7 @@ final class AppModel: ObservableObject {
                 await WKWebsiteDataStore(forIdentifier: id)
                     .removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
             }
-            unread[id] = nil
-            unreadDot.remove(id)
+            clearUnread(id)
             applyDockBadge()
         }
     }
@@ -664,10 +671,7 @@ final class AppModel: ObservableObject {
         loading.remove(id)
         sleptAt[id] = Date()
         if checking?.id == id, !keepUnread { checking = nil }
-        if !keepUnread {
-            unread[id] = nil
-            unreadDot.remove(id)
-        }
+        if !keepUnread { clearUnread(id) }
         proxyDown.remove(id)
         log.write("account.sleep", ["account": id.uuidString])
         applyDockBadge()
@@ -1042,10 +1046,57 @@ final class AppModel: ObservableObject {
         if showDot != unreadDot.contains(accountID) {
             if showDot { unreadDot.insert(accountID) } else { unreadDot.remove(accountID) }
         }
-        guard unread[accountID] != count else { return }
-        unread[accountID] = count
-        log.write("unread", ["account": accountID.uuidString, "count": count])
+        let previous = pageUnread[accountID] ?? 0
+        pageUnread[accountID] = count
+        if count > 0 { pageShowsCount.insert(accountID) }
+        applyUnread(accountID)
+        noticeUnreadRise(accountID, from: previous, to: count)
+    }
+
+    /// Many pages count unread messages but never call the Notification API (Messenger, TikTok,
+    /// Discord… unless notifications are turned on inside the service), so new messages would only
+    /// show as a number. When a page's count goes up and the page has not notified within a few
+    /// seconds, ChatDock notifies by itself, as the sleep check does.
+    private func noticeUnreadRise(_ id: UUID, from previous: Int, to count: Int) {
+        let now = Date()
+        let peak = unreadPeak[id].flatMap { now.timeIntervalSince($0.at) < UnreadRise.flickerWindow ? $0.count : nil } ?? 0
+        if count >= peak { unreadPeak[id] = (count, now) }
+        let reference = max(previous, peak)
+        guard count > reference, checking?.id != id, !isViewing(id),
+              // The first counts after a load are what was already unread, not new messages.
+              let loaded = sessions[id]?.finishedAt, now.timeIntervalSince(loaded) >= UnreadRise.settleAfterLoad
+        else { return }
+        let added = count - reference
+        DispatchQueue.main.asyncAfter(deadline: .now() + UnreadRise.pageNotificationWait) { [weak self] in
+            guard let self, let account = self.account(id), (self.pageUnread[id] ?? 0) >= count, !self.isViewing(id),
+                  (self.lastPageNotification[id] ?? .distantPast) < now.addingTimeInterval(-UnreadRise.pageNotificationWait)
+            else { return }
+            self.log.write("notification.fromCount", ["account": id.uuidString, "added": added])
+            self.deliverNotification(account, notificationID: "", title: account.name, body: "\(added) tin nhắn mới",
+                                     picture: nil, viewing: false, silent: false)
+        }
+    }
+
+    /// A custom service's page may show no unread count ChatDock can read (Tammi keeps its title
+    /// as is); until it does, its unread notifications in the inbox stand in for one.
+    private func countsFromInbox(_ id: UUID) -> Bool {
+        sessions[id] != nil && !pageShowsCount.contains(id) && account(id)?.service.isCustom == true
+    }
+
+    private func applyUnread(_ id: UUID) {
+        let page = pageUnread[id] ?? 0
+        let count = countsFromInbox(id) ? max(page, inboxUnreadByAccount[id] ?? 0) : page
+        guard unread[id] != count else { return }
+        unread[id] = count
+        log.write("unread", ["account": id.uuidString, "count": count])
         applyDockBadge()
+    }
+
+    private func clearUnread(_ id: UUID) {
+        unread[id] = nil
+        pageUnread[id] = nil
+        unreadPeak[id] = nil
+        unreadDot.remove(id)
     }
 
     private func applyDockBadge() {
@@ -1062,6 +1113,7 @@ final class AppModel: ObservableObject {
         let previousOperation = performance.beginOperation("notification")
         defer { performance.endOperation(previousOperation) }
         let now = Date()
+        lastPageNotification[accountID] = now
         recentNotifications = recentNotifications.filter { now.timeIntervalSince($0.value) < 10 }
         if checking?.id == accountID { checking?.pageNotified = true }
         let key = "\(accountID.uuidString)|\(tag)|\(title)|\(body)"
@@ -1126,6 +1178,7 @@ final class AppModel: ObservableObject {
 
     func markSelectedRead() {
         guard let id = selectedID, isViewing(id) else { return }
+        unreadPeak[id] = nil
         inbox.markRead(account: id)
         notifier.removeAll(accountID: id)
         refreshInbox()
@@ -1133,6 +1186,11 @@ final class AppModel: ObservableObject {
 
     func refreshInbox() {
         inboxUnread = inbox.unreadCount()
+        let byAccount = inbox.unreadCounts()
+        if byAccount != inboxUnreadByAccount {
+            inboxUnreadByAccount = byAccount
+            for id in sessions.keys where countsFromInbox(id) { applyUnread(id) }
+        }
         inboxRevision += 1
         remoteControl.inboxChanged()
     }

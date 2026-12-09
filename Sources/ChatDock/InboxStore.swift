@@ -180,6 +180,16 @@ final class InboxStore {
         return count
     }
 
+    /// Unread entries per account, for accounts that have any.
+    func unreadCounts() -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        run("SELECT account_id, COUNT(*) FROM entries WHERE is_read = 0 GROUP BY account_id") { stmt in
+            guard let account = UUID(uuidString: Self.text(stmt, 0)) else { return }
+            counts[account] = Int(sqlite3_column_int64(stmt, 1))
+        }
+        return counts
+    }
+
     func markRead(id: Int64) { run("UPDATE entries SET is_read = 1 WHERE id = ?", [id]) }
     func markRead(account: UUID) { run("UPDATE entries SET is_read = 1 WHERE account_id = ? AND is_read = 0", [account.uuidString]) }
     func markAllRead() { run("UPDATE entries SET is_read = 1 WHERE is_read = 0") }

@@ -86,6 +86,16 @@ enum AwakeLimit {
     }
 }
 
+/// When a rising unread count stands in for a notification the page did not send.
+enum UnreadRise {
+    /// A page's own notification usually comes with the new count; wait this long for it.
+    static let pageNotificationWait: TimeInterval = 6
+    /// Counts reported this soon after a load are messages that were already unread.
+    static let settleAfterLoad: TimeInterval = 30
+    /// A count that drops and comes back within this time (a list being redrawn) is not new.
+    static let flickerWindow: TimeInterval = 120
+}
+
 enum SleepCheck {
     /// Left out: reloading Zalo in the background has not been shown to be safe for its session.
     static let excludedServices: Set<String> = ["zalo", "zalo-oa"]
@@ -284,6 +294,8 @@ enum VersionHistory {
             "Thanh bên đổi được bố cục: nút lưới ở cuối thanh bên (hoặc Cài đặt › Chung, chuột phải vào thanh bên) chọn 1 đến 4 biểu tượng mỗi hàng, cỡ biểu tượng và có hiện tên hay không; kéo mép phải để đổi độ rộng, thanh bên mở rộng cũng kéo được. Kéo thả biểu tượng tài khoản để đổi thứ tự.",
             "Trang hiệu năng (Cài đặt › Hiệu năng): RAM, CPU của từng tài khoản và tiến trình WebKit dùng chung đo mỗi phút, lần giao diện bị treo, crash, trang bị dừng, lỗi tải trang, lỗi script, lần tự tải lại, thời gian mở app và tải trang; chỉ lưu trên máy, xuất được báo cáo, trình AI xem bằng công cụ get_performance_report.",
             "Trang kẹt ở màn chờ (ví dụ Messenger chỉ hiện logo Facebook) được tự tải lại sau 90 giây, rồi giãn dần tới 10 phút một lần và dừng sau 8 lần (khoảng 1 giờ); trang bạn đang xem không bị tự tải lại.",
+            "Trang tuỳ chỉnh không tự hiện số tin chưa đọc (ví dụ Tammi) giờ có số trên thanh bên, Dock và thanh menu, đếm theo thông báo chưa đọc trong hộp thư; mở tài khoản hoặc đánh dấu đã đọc là hết.",
+            "Trang chỉ tăng số tin chưa đọc mà không gửi thông báo (Messenger, TikTok, Discord… khi chưa bật thông báo bên trong dịch vụ) giờ vẫn có thông báo \"N tin nhắn mới\" và vào hộp thư.",
             "Tin mới cho trình AI: chọn các hội thoại cần theo dõi, mọi trình AI lấy tin mới của chúng bằng công cụ get_new_messages hoặc đăng ký tài nguyên chatdock://messages/new để được báo khi có tin; Claude Code còn tự hiện tin trong phiên đang mở (Channels). Không đánh dấu đã đọc bên dịch vụ.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [
