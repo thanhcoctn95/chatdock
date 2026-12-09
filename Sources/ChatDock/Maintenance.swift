@@ -86,6 +86,26 @@ enum AwakeLimit {
     }
 }
 
+/// A script WebKit cached half-downloaded breaks its page on every load: the cache keeps serving
+/// the cut-off copy, so the page stays blank until the account's cache is cleared.
+enum CacheRepair {
+    /// At most one repair per account in this time, so a site that really ships a broken script
+    /// does not get its cache cleared on every load.
+    static let cooldown: TimeInterval = 6 * 3600
+
+    /// A cut-off script fails to parse with whichever error matches where it was cut ("Unexpected
+    /// end of script", "Multiline comment was not closed properly"…), so any parse error of a
+    /// script from the service's own domains counts. `source` is "host/path" from the page shim.
+    static func isBrokenScript(message: String, source: String, domains: [String]) -> Bool {
+        guard message.hasPrefix("SyntaxError"), let host = source.split(separator: "/").first else { return false }
+        return WebSession.host(String(host).split(separator: ":").first.map(String.init) ?? "", belongsTo: domains)
+    }
+
+    static func mayRepair(last: Date?, now: Date) -> Bool {
+        last.map { now.timeIntervalSince($0) >= cooldown } ?? true
+    }
+}
+
 /// When a rising unread count stands in for a notification the page did not send.
 enum UnreadRise {
     /// A page's own notification usually comes with the new count; wait this long for it.

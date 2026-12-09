@@ -13,6 +13,24 @@ final class MaintenanceTests: XCTestCase {
         XCTAssertEqual(CacheTrimmer.plan(cache: [a: 0, b: 900], order: [a, b], limit: 500), [b], "empty caches are skipped")
     }
 
+    func testCacheRepairSpotsCutOffScriptsOncePerCooldown() {
+        let domains = ["discord.com", "127.0.0.1"]
+        XCTAssertTrue(CacheRepair.isBrokenScript(
+            message: "SyntaxError: Unexpected end of script", source: "discord.com/assets/web.js", domains: domains))
+        XCTAssertTrue(CacheRepair.isBrokenScript(
+            message: "SyntaxError: Multiline comment was not closed properly", source: "127.0.0.1:18766/app.js", domains: domains))
+        XCTAssertFalse(CacheRepair.isBrokenScript(
+            message: "TypeError: undefined is not an object", source: "discord.com/assets/web.js", domains: domains))
+        XCTAssertFalse(CacheRepair.isBrokenScript(
+            message: "SyntaxError: Unexpected end of script", source: "ads.example.com/x.js", domains: domains),
+            "other sites' scripts are not ours to repair")
+        XCTAssertFalse(CacheRepair.isBrokenScript(message: "SyntaxError: x", source: "", domains: domains))
+        let now = Date()
+        XCTAssertTrue(CacheRepair.mayRepair(last: nil, now: now))
+        XCTAssertFalse(CacheRepair.mayRepair(last: now.addingTimeInterval(-60), now: now))
+        XCTAssertTrue(CacheRepair.mayRepair(last: now.addingTimeInterval(-CacheRepair.cooldown), now: now))
+    }
+
     func testAwakeLimitSleepsLongestUnusedThatCanSleep() {
         let now = Date()
         let d = UUID()

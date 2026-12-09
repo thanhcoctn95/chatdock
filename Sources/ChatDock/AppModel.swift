@@ -1325,7 +1325,21 @@ final class AppModel: ObservableObject {
         if stuck { fields["attempt"] = session.stuckReloads + 1 }
         log.write("page.autoReload", fields)
         performance.record(PerfEvent(kind: .reload, account: id, name: reason))
-        session.autoReload(fallback: account.startURL, stuck: stuck)
+        session.autoReload(fallback: account.startURL, stuck: stuck, fromOrigin: reason == "cache")
+    }
+
+    private var cacheRepairs: [UUID: Date] = [:]
+
+    /// A page whose script came cut off from the cache: clears the account's cache (cookies and
+    /// sign-in stay) and reloads from the server.
+    func repairCache(_ id: UUID) {
+        let now = Date()
+        guard sessions[id] != nil, CacheRepair.mayRepair(last: cacheRepairs[id], now: now) else { return }
+        cacheRepairs[id] = now
+        Task {
+            await clearCache(id)
+            autoReload(id, reason: "cache")
+        }
     }
 
     /// Accounts whose page has opened a WebSocket at some point, kept across launches: for them a

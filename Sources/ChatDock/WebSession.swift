@@ -257,11 +257,13 @@ final class WebSession: NSObject {
 
     /// Reload started by ChatDock rather than the user: reloads the page, or loads `fallback`
     /// when nothing usable was ever shown (the very first load failed).
-    func autoReload(fallback: URL, stuck: Bool = false) {
+    /// `fromOrigin` skips the cache for the page itself.
+    func autoReload(fallback: URL, stuck: Bool = false, fromOrigin: Bool = false) {
         lastAutoReload = Date()
         if stuck { stuckReloads += 1 }
         resetRealtime()
-        if let url = webView.url, Self.isWebScheme(url) { webView.reload() } else { load(fallback) }
+        guard let url = webView.url, Self.isWebScheme(url) else { return load(fallback) }
+        if fromOrigin { webView.reloadFromOrigin() } else { webView.reload() }
     }
 
     private func resetRealtime() {
@@ -335,10 +337,13 @@ final class WebSession: NSObject {
                 silent: body["silent"] as? Bool ?? false
             )
         case "scriptError":
-            guard scriptErrors < Self.maxScriptErrors else { return }
-            scriptErrors += 1
             let message = String((body["message"] as? String ?? "").prefix(300))
             let source = String((body["source"] as? String ?? "").prefix(200))
+            if CacheRepair.isBrokenScript(message: message, source: source, domains: allowedDomains) {
+                model?.repairCache(accountID)
+            }
+            guard scriptErrors < Self.maxScriptErrors else { return }
+            scriptErrors += 1
             let line = (body["line"] as? NSNumber)?.intValue ?? 0
             model?.performance.record(PerfEvent(
                 kind: .scriptError, account: accountID, name: message,
