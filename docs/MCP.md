@@ -73,6 +73,7 @@ trình AI gọi tới thì ChatDock tự mở dưới nền.
 | `set_do_not_disturb` | điều khiển | `mode`: `off`, `one_hour`, `until_morning`, `on` |
 | `mark_notifications_read` | điều khiển | `ids` hoặc `account`, bỏ trống cả hai là tất cả; `ids` rỗng thì không đánh dấu gì |
 | `get_new_messages` | đọc | `wait_seconds` (0–50): tin mới của các hội thoại đã chọn ở mục 4, mỗi lần chỉ trả tin mới hơn lần trước |
+| `get_performance_report` | luôn được | `hours` (1–168, mặc định 24): RAM, CPU từng trang tài khoản và tiến trình WebKit dùng chung, lần treo giao diện, crash, trang bị dừng, lỗi tải trang, lỗi script, lần tự tải lại, thời gian mở app, tải trang, lệnh AI (như Cài đặt › Hiệu năng; tài khoản bị ẩn với trình AI không có trong báo cáo) |
 
 - `account` nhận tên tài khoản (không phân biệt hoa thường, có dấu hay không), id, 8 ký tự đầu của id,
   hoặc tên dịch vụ khi chỉ có một tài khoản của dịch vụ đó.

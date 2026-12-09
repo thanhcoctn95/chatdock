@@ -3,7 +3,7 @@ import SwiftUI
 import UserNotifications
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, accounts, storage, notifications, focus, shortcuts, privacy, lock, ai, license, about
+    case general, accounts, storage, performance, notifications, focus, shortcuts, privacy, lock, ai, license, about
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: "Chung"
         case .accounts: "Tài khoản & dịch vụ"
         case .storage: "Lưu trữ"
+        case .performance: "Hiệu năng"
         case .notifications: "Thông báo"
         case .focus: "Tập trung"
         case .shortcuts: "Phím tắt"
@@ -28,6 +29,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: "gearshape"
         case .accounts: "person.2"
         case .storage: "internaldrive"
+        case .performance: "gauge.with.dots.needle.33percent"
         case .notifications: "bell.badge"
         case .focus: "moon"
         case .shortcuts: "keyboard"
@@ -63,6 +65,7 @@ struct SettingsView: View {
                         case .general: GeneralSettings()
                         case .accounts: AccountsSettings()
                         case .storage: StorageSettings()
+                        case .performance: PerformanceSettings()
                         case .notifications: NotificationSettings()
                         case .focus: FocusSettings()
                         case .shortcuts: ShortcutsSettings()
@@ -160,7 +163,7 @@ private struct SettingsSidebarRow: View {
     }
 }
 
-private extension View {
+extension View {
     /// Grouped-form footers on macOS align wrapped lines to the trailing edge; settings notes read better left-aligned.
     func settingsFooter() -> some View {
         foregroundStyle(.secondary)
@@ -1599,6 +1602,8 @@ private struct MCPToolDoc: Identifiable {
               summary: "Bật/tắt Không làm phiền (1 giờ, đến 8:00 sáng, đến khi tắt); đánh dấu thông báo đã đọc trong hộp thư ChatDock."),
         .init(names: "get_new_messages", method: "channel.next",
               summary: "Tin mới của các hội thoại chọn ở mục Tin mới cho trình AI; mỗi lần gọi chỉ trả tin mới hơn lần trước, chờ được tới 50 giây khi chưa có tin."),
+        .init(names: "get_performance_report", method: "performance.report",
+              summary: "Báo cáo hiệu năng của ChatDock (RAM, CPU từng tài khoản, treo, crash, lỗi trang, thời gian tải) như trang Cài đặt › Hiệu năng."),
     ]
 
     static let examples = [

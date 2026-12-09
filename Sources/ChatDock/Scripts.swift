@@ -96,6 +96,33 @@ enum Scripts {
         }
       } catch (_) {}
 
+      // Uncaught errors of the page, for Settings › Hiệu năng: only the error text and the script's
+      // address without its query, each kind once, at most ten per page.
+      try {
+        let reported = 0;
+        const seen = new Set();
+        const where = (file) => {
+          try { const url = new URL(String(file), location.href); return url.host + url.pathname; } catch (_) { return ''; }
+        };
+        const report = (message, file, line) => {
+          const text = String(message == null ? '' : message).slice(0, 300);
+          const source = file ? where(file) : '';
+          const key = text + '|' + source + '|' + line;
+          if (reported >= 10 || seen.has(key)) return;
+          seen.add(key);
+          reported += 1;
+          post({ type: 'scriptError', message: text, source, line: Number(line) || 0 });
+        };
+        window.addEventListener('error', (event) => {
+          if (event instanceof ErrorEvent) report(event.message, event.filename, event.lineno);
+        });
+        window.addEventListener('unhandledrejection', (event) => {
+          const reason = event && event.reason;
+          const text = reason && typeof reason === 'object' && 'message' in reason ? reason.message : reason;
+          report('Unhandled rejection: ' + text, reason && reason.sourceURL, reason && reason.line);
+        });
+      } catch (_) {}
+
       class ChatDockNotification extends EventTarget {
         constructor(title, options) {
           super();

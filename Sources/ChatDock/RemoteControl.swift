@@ -20,7 +20,10 @@ final class RemoteControl {
         let action = Self.methods[method]?.label ?? method
         do {
             if let error = Self.permissionError(method, model.settings) { throw error }
+            let started = Date()
             let result = try await perform(method, params, model)
+            // Long polls wait on purpose; their time says nothing about speed.
+            if !polling { model.performance.timing("control.\(method)", account: account?.id, seconds: Date().timeIntervalSince(started)) }
             if polling {
                 let events = (result as? [String: Any])?["events"] as? [[String: Any]] ?? []
                 if !events.isEmpty {
@@ -64,6 +67,7 @@ final class RemoteControl {
         "messages.read": ("Đọc tin nhắn", .read),
         "messages.send": ("Gửi tin nhắn", .send),
         "channel.next": ("Nhận tin mới", .read),
+        "performance.report": ("Xem hiệu năng", nil),
     ]
 
     nonisolated static func permissionError(_ method: String, _ settings: AppSettings) -> ControlError? {
@@ -197,6 +201,13 @@ final class RemoteControl {
             return ["account": account.name, "conversation": result["conversation"] ?? NSNull(), "messages": result["messages"] ?? []]
         case "channel.next":
             return try await channelNext(params, model)
+        case "performance.report":
+            let hours = min(max((params["hours"] as? NSNumber)?.intValue ?? 24, 1), 168)
+            let report = await model.performance.report(hours: hours)
+            let accounts = Dictionary(model.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return report.json(hours: hours, hidden: model.settings.controlHiddenAccounts) { id in
+                accounts[id].map { (name: $0.name, service: $0.service.name) }
+            }
         case "messages.send":
             let account = try resolve(params["account"], in: model)
             let text = (params["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

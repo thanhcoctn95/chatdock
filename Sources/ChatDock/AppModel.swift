@@ -103,6 +103,7 @@ final class AppModel: ObservableObject {
     let downloads = DownloadCenter()
     let log: DiagnosticsLog
     let inbox: InboxStore
+    let performance: PerformanceMonitor
     weak var window: NSWindow?
     private(set) lazy var settingsWindow = SettingsWindowController(model: self)
 
@@ -143,6 +144,7 @@ final class AppModel: ObservableObject {
     private init() {
         log = DiagnosticsLog(url: paths.diagnostics)
         inbox = InboxStore(url: paths.inbox)
+        performance = PerformanceMonitor(url: paths.metrics, log: log)
     }
 
     // MARK: Lifecycle
@@ -177,6 +179,8 @@ final class AppModel: ObservableObject {
         registerHotKey()
         sleepTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
+                let previous = self?.performance.beginOperation("timer")
+                defer { self?.performance.endOperation(previous) }
                 self?.sleepIdleAccounts()
                 self?.enforceAwakeLimit()
                 self?.checkSleepingAccounts()
@@ -186,6 +190,9 @@ final class AppModel: ObservableObject {
                 self?.watchConnections()
                 self?.checkProxiesIfDue()
             }
+        }
+        performance.start { [weak self] in
+            self?.sessions.map { (account: $0.key, pid: $0.value.processID) } ?? []
         }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
@@ -230,6 +237,7 @@ final class AppModel: ObservableObject {
 
     func shutdown() {
         controlServer?.stop()
+        performance.stop()
         saveProfile()
         log.write("quit")
     }
@@ -419,6 +427,8 @@ final class AppModel: ObservableObject {
     // MARK: Selection & sessions
 
     func select(_ id: UUID) {
+        let previousOperation = performance.beginOperation("switch")
+        defer { performance.endOperation(previousOperation) }
         guard let account = account(id) else { return }
         if !focusHidden.contains(id), !visibleAccounts.contains(where: { $0.id == id }) {
             currentWorkspaceID = workspaces.contains { $0.id == account.workspaceID } ? account.workspaceID : nil
@@ -611,6 +621,8 @@ final class AppModel: ObservableObject {
 
     func wake(_ id: UUID) {
         guard sessions[id] == nil, let account = account(id) else { return }
+        let previousOperation = performance.beginOperation("wake")
+        defer { performance.endOperation(previousOperation) }
         let session = WebSession(account: account, model: self, trackerRules: blocksTrackers(account) ? trackerRules : nil)
         sessions[id] = session
         awake.insert(id)
@@ -1007,6 +1019,8 @@ final class AppModel: ObservableObject {
         accountID: UUID, notificationID: String, title: String, body: String, tag: String, icon: String = "", silent: Bool
     ) {
         guard let account = account(accountID) else { return }
+        let previousOperation = performance.beginOperation("notification")
+        defer { performance.endOperation(previousOperation) }
         let now = Date()
         recentNotifications = recentNotifications.filter { now.timeIntervalSince($0.value) < 10 }
         if checking?.id == accountID { checking?.pageNotified = true }
@@ -1212,6 +1226,7 @@ final class AppModel: ObservableObject {
         var fields: [String: Any] = ["account": id.uuidString, "reason": reason]
         if stuck { fields["attempt"] = session.stuckReloads + 1 }
         log.write("page.autoReload", fields)
+        performance.record(PerfEvent(kind: .reload, account: id, name: reason))
         session.autoReload(fallback: account.startURL, stuck: stuck)
     }
 

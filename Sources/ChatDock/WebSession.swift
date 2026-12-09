@@ -44,6 +44,16 @@ final class WebSession: NSObject {
     /// Reloads in a row because the page never came to life; reset once a WebSocket opens.
     private(set) var stuckReloads = 0
     private var keepsRenderingWhenCovered = false
+    /// When the main frame started loading, to time the load.
+    private var navigationStartedAt: Date?
+    /// Script errors reported by the current document; the page shim caps them too.
+    private var scriptErrors = 0
+
+    /// The WebContent process drawing this page (WebKit SPI); 0 when unknown.
+    var processID: pid_t {
+        guard webView.responds(to: NSSelectorFromString("_webProcessIdentifier")) else { return 0 }
+        return (webView.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+    }
 
     init(account: Account, model: AppModel, trackerRules: WKContentRuleList? = nil) {
         accountID = account.id
@@ -322,6 +332,16 @@ final class WebSession: NSObject {
                 icon: body["icon"] as? String ?? "",
                 silent: body["silent"] as? Bool ?? false
             )
+        case "scriptError":
+            guard scriptErrors < 20 else { return }
+            scriptErrors += 1
+            let message = String((body["message"] as? String ?? "").prefix(300))
+            let source = String((body["source"] as? String ?? "").prefix(200))
+            let line = (body["line"] as? NSNumber)?.intValue ?? 0
+            model?.performance.record(PerfEvent(
+                kind: .scriptError, account: accountID, name: message,
+                detail: source.isEmpty ? "" : line > 0 ? "\(source):\(line)" : source
+            ))
         case "close":
             if let id = body["id"] as? String {
                 model?.notifier.remove(accountID: accountID, notificationID: id)
@@ -503,14 +523,20 @@ extension WebSession: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         model?.setLoading(accountID: accountID, true)
+        navigationStartedAt = Date()
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         activeState = nil
+        scriptErrors = 0
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         model?.setLoading(accountID: accountID, false)
+        if let started = navigationStartedAt {
+            navigationStartedAt = nil
+            model?.performance.pageLoaded(accountID, seconds: Date().timeIntervalSince(started))
+        }
         loadFailedAt = nil
         finishedAt = Date()
         activeState = nil
@@ -530,6 +556,7 @@ extension WebSession: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         model?.log.write("webcontent.terminated", ["account": accountID.uuidString])
+        model?.performance.record(PerfEvent(kind: .webCrash, account: accountID))
         webView.reload()
     }
 
@@ -538,6 +565,10 @@ extension WebSession: WKNavigationDelegate {
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
         loadFailedAt = Date()
+        navigationStartedAt = nil
+        model?.performance.record(PerfEvent(
+            kind: .pageError, account: accountID, name: "\(nsError.domain) \(nsError.code)", detail: nsError.localizedDescription
+        ))
         model?.log.write("navigation.failed", [
             "account": accountID.uuidString, "domain": nsError.domain, "code": nsError.code,
         ])
