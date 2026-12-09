@@ -199,7 +199,7 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(ConnectionWatch.mayReload(lastReload: now.addingTimeInterval(-130), now: now, cooldown: ConnectionWatch.failedRetry))
     }
 
-    func testStuckPageIsReloadedWithBackoffAndThenLeftAlone() {
+    func testStuckPageIsReloadedWithBackoff() {
         let now = Date()
         func stuck(loadedAgo: TimeInterval, reloadedAgo: TimeInterval? = nil, socket: Bool = false, attempts: Int = 0) -> Bool {
             ConnectionWatch.stuck(finishedAt: now.addingTimeInterval(-loadedAgo),
@@ -216,7 +216,6 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(stuck(loadedAgo: 1000, reloadedAgo: 180, attempts: 1))
         XCTAssertFalse(stuck(loadedAgo: 5000, reloadedAgo: 500, attempts: 5), "capped at 10 minutes")
         XCTAssertTrue(stuck(loadedAgo: 5000, reloadedAgo: ConnectionWatch.reloadCooldown, attempts: 5))
-        XCTAssertFalse(stuck(loadedAgo: 99_999, reloadedAgo: 99_999, attempts: ConnectionWatch.maxStuckReloads), "gave up")
     }
 
     // MARK: Proxy probe

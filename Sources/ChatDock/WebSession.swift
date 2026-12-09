@@ -50,6 +50,9 @@ final class WebSession: NSObject {
     /// posts them itself.
     private var scriptErrors = 0
     private static let maxScriptErrors = 10
+    /// Since when WebKit has reported the page's process as not answering.
+    private(set) var unresponsiveSince: Date?
+    private var endedHungProcess = false
 
     /// The WebContent process drawing this page (WebKit SPI); 0 when unknown.
     var processID: pid_t {
@@ -254,6 +257,28 @@ final class WebSession: NSObject {
         webView.load(URLRequest(url: URL(string: "about:blank")!))
     }
     func reload() { webView.reload() }
+
+    /// A hung page never handles a reload request, so its process is ended instead; WebKit then
+    /// reports it terminated and `webViewWebContentProcessDidTerminate` loads the page again.
+    func forceReload() {
+        let pid = processID
+        guard unresponsiveSince != nil, pid > 0, Darwin.kill(pid, SIGKILL) == 0 else {
+            webView.reload()
+            return
+        }
+        endedHungProcess = true
+        model?.log.write("webcontent.killed", ["account": accountID.uuidString])
+    }
+
+    private func endUnresponsive(_ outcome: String) {
+        guard let since = unresponsiveSince else { return }
+        unresponsiveSince = nil
+        model?.log.write("webcontent.responsive", ["account": accountID.uuidString, "outcome": outcome])
+        model?.performance.record(PerfEvent(
+            kind: .webHang, account: accountID, duration: Date().timeIntervalSince(since), detail: outcome
+        ))
+        model?.setUnresponsive(accountID, false)
+    }
 
     /// Reload started by ChatDock rather than the user: reloads the page, or loads `fallback`
     /// when nothing usable was ever shown (the very first load failed).
@@ -562,9 +587,28 @@ extension WebSession: WKNavigationDelegate {
         logFailure(error)
     }
 
+    // WKNavigationDelegatePrivate: WebKit calls these when the page's process stops answering
+    // (about 3 s without a reply, usually while input is waiting) and when it answers again.
+    @objc(_webViewWebProcessDidBecomeUnresponsive:)
+    func webViewWebProcessDidBecomeUnresponsive(_ webView: WKWebView) {
+        guard unresponsiveSince == nil else { return }
+        unresponsiveSince = Date()
+        model?.log.write("webcontent.unresponsive", ["account": accountID.uuidString])
+        model?.setUnresponsive(accountID, true)
+    }
+
+    @objc(_webViewWebProcessDidBecomeResponsive:)
+    func webViewWebProcessDidBecomeResponsive(_ webView: WKWebView) {
+        endUnresponsive("tự hết")
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        endUnresponsive("đã tải lại")
         model?.log.write("webcontent.terminated", ["account": accountID.uuidString])
-        model?.performance.record(PerfEvent(kind: .webCrash, account: accountID))
+        // Ending a hung page is already recorded as webHang, not as a crash.
+        if endedHungProcess { endedHungProcess = false } else {
+            model?.performance.record(PerfEvent(kind: .webCrash, account: accountID))
+        }
         webView.reload()
     }
 

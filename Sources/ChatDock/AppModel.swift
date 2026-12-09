@@ -98,6 +98,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var focusHidden: Set<UUID> = []
     /// Awake accounts whose proxy did not answer the last check.
     @Published private(set) var proxyDown: Set<UUID> = []
+    /// Awake accounts whose page has stopped responding.
+    @Published private(set) var unresponsive: Set<UUID> = []
     @Published private(set) var locked = false
     @Published private(set) var appActive = true
     @Published var settingsSection = SettingsSection.general
@@ -673,6 +675,7 @@ final class AppModel: ObservableObject {
         if checking?.id == id, !keepUnread { checking = nil }
         if !keepUnread { clearUnread(id) }
         proxyDown.remove(id)
+        unresponsive.remove(id)
         log.write("account.sleep", ["account": id.uuidString])
         applyDockBadge()
         arrangeStack()
@@ -757,7 +760,12 @@ final class AppModel: ObservableObject {
     }
 
     func reload(_ id: UUID) {
-        if let session = sessions[id] { session.reload() } else { wake(id) }
+        guard let session = sessions[id] else { return wake(id) }
+        if unresponsive.contains(id) { session.forceReload() } else { session.reload() }
+    }
+
+    func setUnresponsive(_ id: UUID, _ value: Bool) {
+        if value, sessions[id] != nil { unresponsive.insert(id) } else { unresponsive.remove(id) }
     }
 
     func goHome(_ id: UUID) {
@@ -1369,7 +1377,13 @@ final class AppModel: ObservableObject {
             if realtimeAccounts.contains(id), !isViewing(id),
                ConnectionWatch.stuck(finishedAt: session.finishedAt, lastReload: session.lastAutoReload,
                                      hadSocket: session.hadSocket, attempts: session.stuckReloads, now: now) {
-                autoReload(id, reason: "stuck")
+                if session.stuckReloads >= ConnectionWatch.forgetAfterStuckReloads {
+                    realtimeAccounts.remove(id)
+                    saveProfile()
+                    log.write("realtime.forget", ["account": id.uuidString])
+                } else {
+                    autoReload(id, reason: "stuck")
+                }
                 continue
             }
             guard ConnectionWatch.realtimeLost(

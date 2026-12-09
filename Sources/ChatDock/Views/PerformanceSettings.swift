@@ -77,7 +77,7 @@ struct PerformanceSettings: View {
             } header: {
                 Text("Sự cố trong \(periodName)")
             } footer: {
-                Text("Treo: cửa sổ ChatDock không phản hồi từ 0,5 giây. Trang web bị dừng: tiến trình của trang tắt đột ngột (thường do thiếu bộ nhớ) và đã được tải lại. Lỗi script là lỗi trong mã của chính trang dịch vụ, phần lớn vô hại.")
+                Text("Treo: cửa sổ ChatDock không phản hồi từ 0,5 giây. Trang web bị dừng: tiến trình của trang tắt đột ngột (thường do thiếu bộ nhớ) và đã được tải lại. Trang web bị treo: trang không phản hồi từ vài giây (ví dụ WebKit kẹt khi dựng khung xem video của Facebook). Lỗi script là lỗi trong mã của chính trang dịch vụ, phần lớn vô hại; lỗi cú pháp ở tệp của chính dịch vụ thì ChatDock tự xoá bộ nhớ đệm và tải lại.")
                     .settingsFooter()
             }
 
@@ -138,11 +138,11 @@ struct PerformanceSettings: View {
     }
 
     private func incidentTotal(_ report: PerformanceReport) -> Int {
-        [PerfEventKind.hang, .crash, .webCrash, .pageError].reduce(0) { $0 + (report.counts[$1] ?? 0) }
+        [PerfEventKind.hang, .crash, .webCrash, .webHang, .pageError].reduce(0) { $0 + (report.counts[$1] ?? 0) }
     }
 
     private static func isSerious(_ kind: PerfEventKind) -> Bool {
-        [.hang, .crash, .webCrash].contains(kind)
+        [.hang, .crash, .webCrash, .webHang].contains(kind)
     }
 
     private func metric(_ value: String, _ label: String) -> some View {
@@ -213,6 +213,8 @@ struct PerformanceSettings: View {
             return [when, event.detail].filter { !$0.isEmpty }.joined(separator: " · ")
         case .reload:
             return PerformanceReport.reloadTitle(event.name)
+        case .webHang:
+            return [event.duration.map(seconds) ?? "", event.detail].filter { !$0.isEmpty }.joined(separator: " · ")
         case .crash:
             return ([event.name] + [event.detail]).filter { !$0.isEmpty }.joined(separator: "\n")
         default:

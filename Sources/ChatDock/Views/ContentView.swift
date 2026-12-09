@@ -20,6 +20,10 @@ struct ContentView: View {
 
                 if model.panel == .inbox { InboxView() }
 
+                if model.panel == .web, let account = model.selectedAccount, model.unresponsive.contains(account.id) {
+                    UnresponsiveBar(account: account).padding(.top, 8)
+                }
+
                 if model.findVisible, model.panel == .web {
                     HStack {
                         Spacer()
@@ -189,6 +193,29 @@ private struct FindBar: View {
         .onAppear { focused = true }
         .onChange(of: model.findFocusRequest) { focused = true }
         .onKeyPress(.escape) { model.closeFind(); return .handled }
+    }
+}
+
+/// Shown over a page whose process stopped answering; Tải lại ends the process and reloads.
+private struct UnresponsiveBar: View {
+    @EnvironmentObject private var model: AppModel
+    let account: Account
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(account.name) không phản hồi").fontWeight(.medium)
+                Text("Đợi thêm hoặc tải lại trang.").font(.caption).foregroundStyle(.secondary)
+            }
+            Button("Tải lại") { model.reload(account.id) }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.25)))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
     }
 }
 
