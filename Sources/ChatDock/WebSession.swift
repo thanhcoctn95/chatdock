@@ -39,6 +39,10 @@ final class WebSession: NSObject {
     private(set) var hadSocket = false
     /// Since when the page has had no open WebSocket after having had one.
     private(set) var socketsClosedSince: Date?
+    /// When the current document finished loading.
+    private(set) var finishedAt: Date?
+    /// Reloads in a row because the page never came to life; reset once a WebSocket opens.
+    private(set) var stuckReloads = 0
     private var keepsRenderingWhenCovered = false
 
     init(account: Account, model: AppModel, trackerRules: WKContentRuleList? = nil) {
@@ -241,8 +245,9 @@ final class WebSession: NSObject {
 
     /// Reload started by ChatDock rather than the user: reloads the page, or loads `fallback`
     /// when nothing usable was ever shown (the very first load failed).
-    func autoReload(fallback: URL) {
+    func autoReload(fallback: URL, stuck: Bool = false) {
         lastAutoReload = Date()
+        stuckReloads = stuck ? stuckReloads + 1 : 0
         resetRealtime()
         if let url = webView.url, Self.isWebScheme(url) { webView.reload() } else { load(fallback) }
     }
@@ -294,7 +299,9 @@ final class WebSession: NSObject {
             let open = max(0, (body["open"] as? NSNumber)?.intValue ?? 0)
             openSockets = open
             if open > 0 {
+                if !hadSocket { model?.noteRealtime(accountID) }
                 hadSocket = true
+                stuckReloads = 0
                 socketsClosedSince = nil
             } else if hadSocket, socketsClosedSince == nil {
                 socketsClosedSince = Date()
@@ -505,6 +512,7 @@ extension WebSession: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         model?.setLoading(accountID: accountID, false)
         loadFailedAt = nil
+        finishedAt = Date()
         activeState = nil
         model?.refreshActivity(of: self)
         model?.pageFinishedLoading(accountID)

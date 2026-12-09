@@ -229,6 +229,20 @@ enum ConnectionWatch {
         return now.timeIntervalSince(closedSince) >= realtimeGrace
     }
 
+    /// A page that usually keeps a WebSocket open and has opened none this long after loading is
+    /// stuck (a splash screen whose scripts failed after a flaky reconnect).
+    static let stuckGrace: TimeInterval = 90
+    static let maxStuckReloads = 8
+
+    /// Waits 90 s, then twice as long after each reload in a row (at most 10 minutes), and gives up
+    /// after `maxStuckReloads`, so a page that is fine without a socket (signed out, QR code) is
+    /// not reloaded forever.
+    static func stuck(finishedAt: Date?, lastReload: Date, hadSocket: Bool, attempts: Int, now: Date) -> Bool {
+        guard let finishedAt, !hadSocket, attempts < maxStuckReloads else { return false }
+        let wait = min(stuckGrace * pow(2, Double(attempts)), reloadCooldown)
+        return now.timeIntervalSince(max(finishedAt, lastReload)) >= wait
+    }
+
     static func mayReload(lastReload: Date, now: Date, cooldown: TimeInterval = reloadCooldown) -> Bool {
         now.timeIntervalSince(lastReload) >= cooldown
     }

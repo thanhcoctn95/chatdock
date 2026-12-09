@@ -1208,8 +1208,22 @@ final class AppModel: ObservableObject {
 
     private func autoReload(_ id: UUID, reason: String) {
         guard let session = sessions[id], let account = account(id) else { return }
-        log.write("page.autoReload", ["account": id.uuidString, "reason": reason])
-        session.autoReload(fallback: account.startURL)
+        let stuck = reason == "stuck"
+        var fields: [String: Any] = ["account": id.uuidString, "reason": reason]
+        if stuck { fields["attempt"] = session.stuckReloads + 1 }
+        log.write("page.autoReload", fields)
+        session.autoReload(fallback: account.startURL, stuck: stuck)
+    }
+
+    /// Accounts whose page has opened a WebSocket at some point, kept across launches: for them a
+    /// page without one after loading is stuck. Pages that talk from a worker never show up here.
+    private lazy var realtimeAccounts: Set<UUID> = Set(
+        (UserDefaults.standard.stringArray(forKey: "realtimeAccounts") ?? []).compactMap(UUID.init(uuidString:))
+    )
+
+    func noteRealtime(_ id: UUID) {
+        guard realtimeAccounts.insert(id).inserted else { return }
+        UserDefaults.standard.set(realtimeAccounts.map(\.uuidString).sorted(), forKey: "realtimeAccounts")
     }
 
     /// Every 30 s: retries pages whose load failed and reloads pages whose live connection died.
@@ -1222,6 +1236,14 @@ final class AppModel: ObservableObject {
                    ConnectionWatch.mayReload(lastReload: session.lastAutoReload, now: now, cooldown: ConnectionWatch.failedRetry) {
                     autoReload(id, reason: "retry")
                 }
+                continue
+            }
+            if realtimeAccounts.contains(id),
+               ConnectionWatch.stuck(finishedAt: session.finishedAt, lastReload: session.lastAutoReload,
+                                     hadSocket: session.hadSocket, attempts: session.stuckReloads, now: now),
+               // A page being looked at may be a sign-in form someone is filling in.
+               !isViewing(id) || now.timeIntervalSince(lastInteraction) >= 20 {
+                autoReload(id, reason: "stuck")
                 continue
             }
             guard ConnectionWatch.realtimeLost(

@@ -199,6 +199,26 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(ConnectionWatch.mayReload(lastReload: now.addingTimeInterval(-130), now: now, cooldown: ConnectionWatch.failedRetry))
     }
 
+    func testStuckPageIsReloadedWithBackoffAndThenLeftAlone() {
+        let now = Date()
+        func stuck(loadedAgo: TimeInterval, reloadedAgo: TimeInterval? = nil, socket: Bool = false, attempts: Int = 0) -> Bool {
+            ConnectionWatch.stuck(finishedAt: now.addingTimeInterval(-loadedAgo),
+                                  lastReload: reloadedAgo.map { now.addingTimeInterval(-$0) } ?? .distantPast,
+                                  hadSocket: socket, attempts: attempts, now: now)
+        }
+        XCTAssertFalse(stuck(loadedAgo: 60), "still starting")
+        XCTAssertTrue(stuck(loadedAgo: 90))
+        XCTAssertFalse(stuck(loadedAgo: 600, socket: true), "came to life")
+        XCTAssertFalse(ConnectionWatch.stuck(finishedAt: nil, lastReload: .distantPast, hadSocket: false, attempts: 0, now: now),
+                       "never finished loading: the failed-load retry handles it")
+        // After a reload the wait counts from the reload, even if that reload never finished.
+        XCTAssertFalse(stuck(loadedAgo: 1000, reloadedAgo: 120, attempts: 1))
+        XCTAssertTrue(stuck(loadedAgo: 1000, reloadedAgo: 180, attempts: 1))
+        XCTAssertFalse(stuck(loadedAgo: 5000, reloadedAgo: 500, attempts: 5), "capped at 10 minutes")
+        XCTAssertTrue(stuck(loadedAgo: 5000, reloadedAgo: ConnectionWatch.reloadCooldown, attempts: 5))
+        XCTAssertFalse(stuck(loadedAgo: 99_999, reloadedAgo: 99_999, attempts: ConnectionWatch.maxStuckReloads), "gave up")
+    }
+
     // MARK: Proxy probe
 
     func testProxyProbe() async throws {
