@@ -192,24 +192,50 @@ private struct GeneralSettings: View {
                     .disabled(!model.settings.menuBarIcon)
                 Toggle("Hiện tổng số tin chưa đọc trên Dock", isOn: $model.settings.dockBadge)
                 Toggle("Thanh bên mở rộng (tên và trạng thái tài khoản)", isOn: $model.settings.sidebarExpanded)
-                LabeledContent("Độ rộng thanh bên thu gọn") {
-                    HStack(spacing: 10) {
-                        // No step: a stepped Slider draws a tick for every value.
-                        Slider(
-                            value: Binding(get: { model.settings.sidebarWidth }, set: { model.settings.sidebarWidth = $0.rounded() }),
-                            in: Double(SidebarLayout.narrowWidths.lowerBound)...Double(SidebarLayout.narrowWidths.upperBound)
-                        )
-                        .frame(width: 170)
-                        Text(SidebarLayout(width: model.settings.sidebarWidth).summary)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 130, alignment: .leading)
+                Group {
+                    let layout = SidebarLayout(
+                        width: model.settings.sidebarWidth, icon: model.settings.sidebarIconSize, names: model.settings.sidebarNames
+                    )
+                    Picker("Số biểu tượng mỗi hàng", selection: Binding(
+                        get: { layout.columns },
+                        set: { model.setSidebarGrid(columns: $0) }
+                    )) {
+                        ForEach(1...SidebarLayout.maxColumns, id: \.self) { Text("\($0) cột").tag($0) }
+                    }
+                    LabeledContent("Cỡ biểu tượng") {
+                        HStack(spacing: 10) {
+                            // No step: a stepped Slider draws a tick for every value.
+                            Slider(
+                                value: Binding(get: { model.settings.sidebarIconSize }, set: { model.setSidebarGrid(icon: $0.rounded()) }),
+                                in: Double(SidebarLayout.iconSizes.lowerBound)...Double(SidebarLayout.iconSizes.upperBound)
+                            )
+                            .frame(width: 170)
+                            Text("\(Int(layout.tile)) pt").foregroundStyle(.secondary).monospacedDigit()
+                                .frame(width: 50, alignment: .leading)
+                        }
+                    }
+                    Toggle("Hiện tên dưới biểu tượng", isOn: Binding(
+                        get: { model.settings.sidebarNames },
+                        set: { model.setSidebarGrid(names: $0) }
+                    ))
+                    LabeledContent("Độ rộng thanh bên thu gọn") {
+                        HStack(spacing: 10) {
+                            Slider(
+                                value: Binding(get: { model.settings.sidebarWidth }, set: { model.settings.sidebarWidth = $0.rounded() }),
+                                in: Double(SidebarLayout.narrowWidths.lowerBound)...Double(SidebarLayout.narrowWidths.upperBound)
+                            )
+                            .frame(width: 170)
+                            Text(layout.summary)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 180, alignment: .leading)
+                        }
                     }
                 }
                 .disabled(model.settings.sidebarExpanded)
             } header: {
                 Text("Hiển thị")
             } footer: {
-                Text("Kéo mép phải thanh bên để đổi độ rộng (nhấp đúp mép để về mặc định), hoặc nhấn chuột phải vào chỗ trống trên thanh bên để chọn biểu tượng nhỏ, hai cột, ba cột.")
+                Text("Nút lưới ở cuối thanh bên cũng mở các tuỳ chọn này. Kéo mép phải thanh bên để đổi độ rộng (nhấp đúp mép để về mặc định), hoặc nhấn chuột phải vào chỗ trống trên thanh bên.")
                     .settingsFooter()
             }
             Section {

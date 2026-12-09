@@ -126,19 +126,37 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual([normal.columns, Int(normal.tile)], [1, 44])
         XCTAssertTrue(normal.names)
         let small = SidebarLayout(width: 60)
-        XCTAssertEqual([small.columns, Int(small.tile)], [1, 36])
+        XCTAssertEqual([small.columns, Int(small.tile)], [1, 38])
         XCTAssertFalse(small.names)
         XCTAssertEqual(SidebarLayout(width: 136).columns, 2)
         XCTAssertEqual(SidebarLayout(width: 200).columns, 3)
+        // Smaller icons fit two a row in about the default width.
+        let twoSmall = SidebarLayout(width: SidebarLayout.width(columns: 2, icon: 28, names: false), icon: 28, names: false)
+        XCTAssertEqual([twoSmall.columns, Int(twoSmall.tile)], [2, 28])
+        XCTAssertLessThanOrEqual(SidebarLayout.width(columns: 2, icon: 28, names: false), 96)
+        for icon in stride(from: 20.0, through: 56.0, by: 4.0) {
+            for names in [false, true] {
+                for columns in 1...SidebarLayout.maxColumns {
+                    let width = SidebarLayout.width(columns: columns, icon: icon, names: names)
+                    guard width < SidebarLayout.narrowWidths.upperBound else { continue }
+                    let layout = SidebarLayout(width: width, icon: icon, names: names)
+                    XCTAssertEqual(layout.columns, columns, "\(icon) \(names) \(columns)")
+                    XCTAssertEqual(layout.tile, icon, "\(icon) \(names) \(columns)")
+                    XCTAssertEqual(layout.names, names, "\(icon) \(names) \(columns)")
+                }
+            }
+        }
         for width in stride(from: 40.0, through: 400.0, by: 2.0) {
-            let layout = SidebarLayout(width: width)
-            XCTAssertTrue((24...44).contains(layout.tile), "\(width)")
-            // An icon with its selection ring always fits its column.
-            XCTAssertLessThanOrEqual(layout.tile + 8, layout.cell, "\(width)")
-            XCTAssertLessThanOrEqual(CGFloat(layout.columns) * layout.cell + 2 * SidebarLayout.inset, SidebarLayout.clamp(width, expanded: false) + 0.5)
+            for icon in [20.0, 28, 44, 56] {
+                let layout = SidebarLayout(width: width, icon: icon)
+                XCTAssertTrue((16...icon).contains(layout.tile), "\(width)")
+                XCTAssertLessThanOrEqual(layout.columns, SidebarLayout.maxColumns)
+                // An icon with its selection ring always fits its column.
+                XCTAssertLessThanOrEqual(layout.tile + 8, layout.cell, "\(width)")
+                XCTAssertLessThanOrEqual(CGFloat(layout.columns) * layout.cell + 2 * SidebarLayout.inset, SidebarLayout.clamp(width, expanded: false) + 0.5)
+            }
         }
         XCTAssertEqual(SidebarLayout.clamp(10, expanded: false), 56)
         XCTAssertEqual(SidebarLayout.clamp(900, expanded: true), 360)
-        XCTAssertEqual(SidebarLayout.presets.map { SidebarLayout(width: $0.width).summary }, ["1 cột, biểu tượng nhỏ", "1 cột, có tên", "2 cột", "3 cột"])
     }
 }

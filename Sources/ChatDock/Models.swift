@@ -646,6 +646,9 @@ struct AppSettings: Codable, Equatable {
     /// Width of the narrow sidebar (see SidebarLayout) and of the wide one.
     var sidebarWidth: Double = 84
     var sidebarExpandedWidth: Double = 224
+    /// Icon size of the narrow sidebar; with its width it decides how many icons fit a row.
+    var sidebarIconSize: Double = 44
+    var sidebarNames = true
     var menuBarCount = true
     /// Light or dark for ChatDock's own windows.
     var appAppearance: PageAppearance = .system
@@ -746,6 +749,8 @@ struct AppSettings: Codable, Equatable {
         sidebarExpanded = try c.decodeIfPresent(Bool.self, forKey: .sidebarExpanded) ?? false
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? 84
         sidebarExpandedWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarExpandedWidth) ?? 224
+        sidebarIconSize = try c.decodeIfPresent(Double.self, forKey: .sidebarIconSize) ?? 44
+        sidebarNames = try c.decodeIfPresent(Bool.self, forKey: .sidebarNames) ?? true
         menuBarCount = try c.decodeIfPresent(Bool.self, forKey: .menuBarCount) ?? true
         appAppearance = try c.decodeIfPresent(PageAppearance.self, forKey: .appAppearance) ?? .system
         downloadFolder = try c.decodeIfPresent(String.self, forKey: .downloadFolder)
@@ -848,6 +853,7 @@ struct AppPaths {
     var profile: URL { support.appendingPathComponent("profile.json") }
     var inbox: URL { support.appendingPathComponent("inbox.sqlite") }
     var diagnostics: URL { support.appendingPathComponent("diagnostics.jsonl") }
+    var metrics: URL { support.appendingPathComponent("metrics.sqlite") }
 
     init() {
         // `-debugSupportDir /tmp/x` runs QA against a throwaway profile instead of the real one.

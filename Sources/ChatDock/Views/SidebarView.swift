@@ -2,11 +2,12 @@ import SwiftUI
 
 struct SidebarView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var showingLayout = false
 
     var body: some View {
         let expanded = model.settings.sidebarExpanded
         let width = model.sidebarWidth
-        let layout = SidebarLayout(width: width)
+        let layout = model.sidebarLayout
         VStack(spacing: 0) {
             if !model.workspaces.isEmpty {
                 WorkspaceSwitcher(expanded: expanded, width: width)
@@ -73,6 +74,15 @@ struct SidebarView: View {
                         model.showSettings(.focus)
                     }
                 }
+                SidebarToolButton(
+                    symbol: "square.grid.2x2", help: "Bố cục thanh bên: số biểu tượng mỗi hàng, cỡ biểu tượng",
+                    active: showingLayout, badge: 0
+                ) {
+                    showingLayout.toggle()
+                }
+                .popover(isPresented: $showingLayout, arrowEdge: .trailing) {
+                    SidebarLayoutPopover().environmentObject(model)
+                }
                 if model.settings.lockEnabled {
                     SidebarToolButton(symbol: "lock", help: model.withShortcut("Khoá ngay", .lock), active: false, badge: 0) { model.lock() }
                 }
@@ -132,12 +142,27 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func sizeMenu(expanded: Bool, width: CGFloat) -> some View {
-        ForEach(SidebarLayout.presets, id: \.width) { preset in
-            Toggle(preset.name, isOn: Binding(
-                get: { !expanded && abs(width - preset.width) < 1 },
-                set: { _ in model.setSidebar(expanded: false, width: preset.width) }
-            ))
+        let layout = model.sidebarLayout
+        Section("Số biểu tượng mỗi hàng") {
+            ForEach(1...SidebarLayout.maxColumns, id: \.self) { columns in
+                Toggle("\(columns) cột", isOn: Binding(
+                    get: { !expanded && layout.columns == columns },
+                    set: { _ in model.setSidebarGrid(columns: columns) }
+                ))
+            }
         }
+        Section("Cỡ biểu tượng") {
+            ForEach(SidebarLayout.iconPresets, id: \.size) { preset in
+                Toggle(preset.name, isOn: Binding(
+                    get: { !expanded && abs(model.settings.sidebarIconSize - preset.size) < 1 },
+                    set: { _ in model.setSidebarGrid(icon: preset.size) }
+                ))
+            }
+        }
+        Toggle("Hiện tên tài khoản", isOn: Binding(
+            get: { model.settings.sidebarNames },
+            set: { model.setSidebarGrid(names: $0) }
+        ))
         Toggle("Mở rộng (tên và trạng thái)", isOn: Binding(
             get: { expanded },
             set: { _ in model.setSidebar(expanded: true, width: nil) }
@@ -147,32 +172,127 @@ struct SidebarView: View {
     }
 }
 
-/// How the narrow sidebar fits its width: wider holds two or three icons a row, narrower shrinks
-/// the icons and drops the names.
+extension AppModel {
+    var sidebarLayout: SidebarLayout {
+        SidebarLayout(width: sidebarWidth, icon: settings.sidebarIconSize, names: settings.sidebarNames)
+    }
+
+    /// Changes the narrow sidebar's grid and sets the width that fits it; what is not given stays.
+    func setSidebarGrid(columns: Int? = nil, icon: CGFloat? = nil, names: Bool? = nil) {
+        let current = SidebarLayout(
+            width: SidebarLayout.clamp(settings.sidebarWidth, expanded: false),
+            icon: settings.sidebarIconSize, names: settings.sidebarNames
+        )
+        let icon = min(max(icon ?? settings.sidebarIconSize, SidebarLayout.iconSizes.lowerBound), SidebarLayout.iconSizes.upperBound)
+        let names = names ?? settings.sidebarNames
+        if icon != settings.sidebarIconSize { settings.sidebarIconSize = icon.rounded() }
+        if names != settings.sidebarNames { settings.sidebarNames = names }
+        setSidebar(expanded: false, width: SidebarLayout.width(columns: columns ?? current.columns, icon: icon, names: names))
+    }
+}
+
+/// The sidebar's layout button: columns, icon size and names in one place.
+private struct SidebarLayoutPopover: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        let layout = model.sidebarLayout
+        let expanded = model.settings.sidebarExpanded
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Bố cục thanh bên").font(.headline)
+            Picker("Kiểu", selection: Binding(
+                get: { expanded },
+                set: { model.setSidebar(expanded: $0, width: nil) }
+            )) {
+                Text("Biểu tượng").tag(false)
+                Text("Mở rộng").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Group {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Số biểu tượng mỗi hàng").font(.subheadline).foregroundStyle(.secondary)
+                    Picker("Số cột", selection: Binding(
+                        get: { layout.columns },
+                        set: { model.setSidebarGrid(columns: $0) }
+                    )) {
+                        ForEach(1...SidebarLayout.maxColumns, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Cỡ biểu tượng").font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(model.settings.sidebarIconSize)) pt").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(get: { model.settings.sidebarIconSize }, set: { model.setSidebarGrid(icon: $0.rounded()) }),
+                        in: Double(SidebarLayout.iconSizes.lowerBound)...Double(SidebarLayout.iconSizes.upperBound)
+                    )
+                }
+                Toggle("Hiện tên dưới biểu tượng", isOn: Binding(
+                    get: { model.settings.sidebarNames },
+                    set: { model.setSidebarGrid(names: $0) }
+                ))
+                if model.settings.sidebarNames, !layout.names {
+                    Text("Cột hẹp quá nên tên đang ẩn; giảm số cột hoặc kéo rộng thanh bên để hiện.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(expanded)
+            Text("Cũng có thể kéo mép phải thanh bên để đổi độ rộng.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(width: 260)
+    }
+}
+/// How the narrow sidebar fits its width: icons of the chosen size, as many a row as fit (up to
+/// four), names under them when there is room.
 struct SidebarLayout: Equatable {
-    static let narrowWidths: ClosedRange<CGFloat> = 56...208
+    static let narrowWidths: ClosedRange<CGFloat> = 56...240
     static let wideWidths: ClosedRange<CGFloat> = 180...360
+    static let iconSizes: ClosedRange<CGFloat> = 20...56
     static let defaultNarrow: CGFloat = 84
     static let defaultWide: CGFloat = 224
-    static let presets: [(name: String, width: CGFloat)] = [
-        ("Biểu tượng nhỏ", 60), ("Biểu tượng vừa", 84), ("Hai cột", 136), ("Ba cột", 200),
-    ]
+    static let defaultIcon: CGFloat = 44
+    static let iconPresets: [(name: String, size: CGFloat)] = [("Nhỏ", 28), ("Vừa", 36), ("Lớn", 44)]
+    static let maxColumns = 4
     /// Space on each side of the icons.
     static let inset: CGFloat = 4
-    /// Narrowest column that still fits a full-size icon with its selection ring and a short name.
-    static let minCell: CGFloat = 58
+    /// Selection ring around the icon plus a little air between columns.
+    static let iconPadding: CGFloat = 14
+    /// Narrowest column whose name under the icon is still worth showing.
+    static let nameCell: CGFloat = 54
 
     let columns: Int
     let cell: CGFloat
     let tile: CGFloat
     let names: Bool
 
-    init(width: CGFloat) {
+    init(width: CGFloat, icon: CGFloat = defaultIcon, names showNames: Bool = true) {
         let content = Self.clamp(width, expanded: false) - 2 * Self.inset
-        columns = min(3, max(1, Int(content / Self.minCell)))
+        let wanted = min(max(icon, Self.iconSizes.lowerBound), Self.iconSizes.upperBound)
+        columns = min(Self.maxColumns, max(1, Int(content / Self.cellNeeded(icon: wanted, names: showNames))))
         cell = content / CGFloat(columns)
-        tile = min(44, max(24, (cell - 16).rounded(.down)))
-        names = cell >= Self.minCell
+        tile = max(16, min(wanted, cell - Self.iconPadding).rounded(.down))
+        names = showNames && cell >= Self.nameCell
+    }
+
+    /// Sidebar width that holds `columns` icons of `icon` points a row (with names when asked
+    /// and there is room for them).
+    static func width(columns: Int, icon: CGFloat, names: Bool) -> CGFloat {
+        let icon = min(max(icon, iconSizes.lowerBound), iconSizes.upperBound)
+        let cell = cellNeeded(icon: icon, names: names)
+        let columns = min(max(columns, 1), maxColumns)
+        return clamp((CGFloat(columns) * cell + 2 * inset).rounded(.up), expanded: false)
+    }
+
+    /// A column wide enough for the icon, and for a readable name under it when names are on.
+    private static func cellNeeded(icon: CGFloat, names: Bool) -> CGFloat {
+        max(icon + iconPadding, names ? nameCell + 8 : 0)
     }
 
     static func clamp(_ width: CGFloat, expanded: Bool) -> CGFloat {
@@ -181,11 +301,9 @@ struct SidebarLayout: Equatable {
     }
 
     var summary: String {
-        if columns > 1 { return "\(columns) cột" }
-        return names ? "1 cột, có tên" : "1 cột, biểu tượng nhỏ"
+        "\(columns) cột · biểu tượng \(Int(tile)) pt" + (names ? " · có tên" : "")
     }
 }
-
 /// The sidebar's right edge: drag to change its width, double-click for the default.
 private struct SidebarResizeHandle: View {
     @EnvironmentObject private var model: AppModel
@@ -337,11 +455,11 @@ private struct SidebarAccountButton: View {
             .saturation(asleep ? 0.3 : 1)
             .overlay(alignment: .bottomTrailing) {
                 if model.proxyDown.contains(account.id) {
-                    statusIcon("exclamationmark", color: .orange)
+                    statusIcon("exclamationmark", color: .orange, tile: size)
                 } else if asleep {
-                    statusIcon("moon.zzz.fill")
+                    statusIcon("moon.zzz.fill", tile: size)
                 } else if !account.notificationsEnabled {
-                    statusIcon("bell.slash.fill")
+                    statusIcon("bell.slash.fill", tile: size)
                 }
             }
     }
@@ -431,14 +549,16 @@ private struct SidebarAccountButton: View {
         return parts.joined(separator: " · ") + (note.isEmpty ? "" : "\n" + note)
     }
 
-    private func statusIcon(_ name: String, color: Color = .gray) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 9, weight: .bold))
+    /// Scaled with the icon so small icons are not covered by their status.
+    private func statusIcon(_ name: String, color: Color = .gray, tile: CGFloat) -> some View {
+        let side = min(17, max(11, (tile * 0.4).rounded()))
+        return Image(systemName: name)
+            .font(.system(size: (side * 0.53).rounded(), weight: .bold))
             .foregroundStyle(.white)
-            .frame(width: 17, height: 17)
+            .frame(width: side, height: side)
             .background(Circle().fill(color))
-            .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
-            .offset(x: 5, y: 5)
+            .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: side > 13 ? 1.5 : 1))
+            .offset(x: (side * 0.3).rounded(), y: (side * 0.3).rounded())
     }
 
     @ViewBuilder
