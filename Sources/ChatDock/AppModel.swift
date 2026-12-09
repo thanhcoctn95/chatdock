@@ -559,6 +559,28 @@ final class AppModel: ObservableObject {
         arrangeStack()
     }
 
+    /// Puts a dragged account where `target` is, or after the last shown account when `target` is
+    /// nil (dropped on the add button).
+    func moveAccount(_ id: UUID, to target: UUID?) {
+        guard let anchor = target ?? visibleAccounts.last?.id else { return }
+        let moved = Self.reordered(accounts, moving: id, to: anchor, after: target == nil)
+        guard moved != accounts else { return }
+        accounts = moved
+        saveProfile()
+        arrangeStack()
+    }
+
+    /// `id` taken out and put in `anchor`'s place: before it when coming from below, after it when
+    /// coming from above (or always after it with `after`), as a list reorders under the pointer.
+    nonisolated static func reordered(_ accounts: [Account], moving id: UUID, to anchor: UUID, after: Bool = false) -> [Account] {
+        guard id != anchor, let from = accounts.firstIndex(where: { $0.id == id }),
+              var to = accounts.firstIndex(where: { $0.id == anchor }) else { return accounts }
+        if after, to < from { to += 1 }
+        var result = accounts
+        result.insert(result.remove(at: from), at: to)
+        return result
+    }
+
     func setWorkspace(_ workspaceID: UUID?, for accountID: UUID) {
         update(accountID) { $0.workspaceID = workspaceID }
         // Moving the open account out of the shown workspace follows it there.

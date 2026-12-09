@@ -7,7 +7,8 @@ làm việc (Gmail, Slack, Teams, Lark, Outlook, Google Calendar), mạng xã h�
 
 ## Tính năng
 
-- Thanh bên trái: tài khoản kèm số tin chưa đọc, ⌘1…⌘9 để chuyển, chuột phải để có thêm tuỳ chọn.
+- Thanh bên trái: tài khoản kèm số tin chưa đọc, ⌘1…⌘9 để chuyển, kéo thả để đổi thứ tự, chuột
+  phải để có thêm tuỳ chọn.
   Nút thanh bên trên thanh công cụ (hoặc ⌃⌘S) đổi giữa dạng hẹp (biểu tượng) và dạng rộng (tên,
   trạng thái, ghi chú, số tin chưa đọc).
 - Thanh trên cùng: tên tài khoản, bảng lệnh (⌘K), tải xuống (tiến độ, mở/hiện tệp), tải lại và menu

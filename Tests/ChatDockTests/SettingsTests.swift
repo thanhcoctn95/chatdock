@@ -121,6 +121,16 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(result[missing], StorageUsage())
     }
 
+    func testDraggingReordersAccounts() {
+        let list = (0..<4).map { Account(serviceID: "zalo", name: "\($0)") }
+        let names = { (accounts: [Account]) in accounts.map(\.name).joined() }
+        XCTAssertEqual(names(AppModel.reordered(list, moving: list[0].id, to: list[2].id)), "1203")
+        XCTAssertEqual(names(AppModel.reordered(list, moving: list[3].id, to: list[1].id)), "0312")
+        XCTAssertEqual(names(AppModel.reordered(list, moving: list[1].id, to: list[3].id, after: true)), "0231")
+        XCTAssertEqual(names(AppModel.reordered(list, moving: list[1].id, to: list[1].id)), "0123")
+        XCTAssertEqual(names(AppModel.reordered(list, moving: UUID(), to: list[1].id)), "0123")
+    }
+
     func testSidebarLayoutFitsItsWidth() {
         let normal = SidebarLayout(width: 84, icon: 44, names: true)
         XCTAssertEqual([normal.columns, Int(normal.tile)], [1, 44])
