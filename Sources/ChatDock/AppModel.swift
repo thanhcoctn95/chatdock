@@ -900,10 +900,20 @@ final class AppModel: ObservableObject {
         settingsWindow.show()
     }
 
+    /// Opens the folder with the newest file downloaded there in this run selected.
     func openDownloadsFolder() {
         let folder = settings.downloadsURL
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(folder)
+        let latest = downloads.items.first { item in
+            guard item.state == .finished, let file = item.destination else { return false }
+            return file.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL
+                && FileManager.default.fileExists(atPath: file.path)
+        }
+        if let file = latest?.destination {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } else {
+            NSWorkspace.shared.open(folder)
+        }
     }
 
     func chooseDownloadFolder() {
@@ -1203,11 +1213,13 @@ final class AppModel: ObservableObject {
         remoteControl.inboxChanged()
     }
 
-    func downloadFinished(accountID: UUID, filename: String?) {
+    func downloadFinished(accountID: UUID, file: URL?) {
         log.write("download.finished", ["account": accountID.uuidString])
         guard settings.notificationsEnabled, !isQuiet else { return }
         let reveal = settings.notificationPreview && !locked
-        notifier.postInfo(title: "Đã tải xong", body: reveal ? (filename ?? "Tệp đã được lưu.") : "Tệp đã được lưu.")
+        notifier.postInfo(
+            title: "Đã tải xong", body: reveal ? (file?.lastPathComponent ?? "Tệp đã được lưu.") : "Tệp đã được lưu.", file: file
+        )
     }
 
     // MARK: Focus & lock

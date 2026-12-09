@@ -49,11 +49,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.add(request)
     }
 
-    func postInfo(title: String, body: String) {
+    /// `file`: shown selected in Finder when the notification is clicked.
+    func postInfo(title: String, body: String, file: URL? = nil) {
         guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        if let file { content.userInfo = ["file": file.path] }
         center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
@@ -102,6 +104,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let account = (info["account"] as? String).flatMap(UUID.init(uuidString:))
         let notification = info["notification"] as? String
         let entry = (info["entry"] as? NSNumber)?.int64Value
+        if let path = info["file"] as? String, FileManager.default.fileExists(atPath: path) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
         if let account {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

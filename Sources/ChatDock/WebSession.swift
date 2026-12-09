@@ -761,7 +761,7 @@ extension WebSession: WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         let item = finish(download)
         item?.finish()
-        model?.downloadFinished(accountID: accountID, filename: item?.filename)
+        model?.downloadFinished(accountID: accountID, file: item?.destination)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {

@@ -171,16 +171,21 @@ private struct DownloadsButton: View {
         Button {
             open.toggle()
         } label: {
+            // The ring is always there, only hidden: the popover is anchored to this label, and a
+            // label that changes structure while the popover opens (a download that starts and
+            // ends at once) makes SwiftUI drop the popover.
+            let fraction = center.activeFraction
             ZStack {
                 Image(systemName: "arrow.down")
-                if let fraction = center.activeFraction {
-                    Circle().stroke(Color.secondary.opacity(0.3), lineWidth: 2).frame(width: 20, height: 20)
-                    Circle().trim(from: 0, to: max(0.04, fraction))
-                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 20, height: 20)
-                }
+                Circle().stroke(Color.secondary.opacity(0.3), lineWidth: 2).frame(width: 20, height: 20)
+                    .opacity(fraction == nil ? 0 : 1)
+                Circle().trim(from: 0, to: max(0.04, fraction ?? 0))
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 20, height: 20)
+                    .opacity(fraction == nil ? 0 : 1)
             }
+            .frame(width: 20, height: 20)
             .overlay(alignment: .topTrailing) {
                 if center.activeCount > 1 {
                     Text("\(center.activeCount)")
