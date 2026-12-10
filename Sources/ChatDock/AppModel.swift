@@ -1741,8 +1741,14 @@ final class AppModel: ObservableObject {
 
     // MARK: Persistence
 
+    /// Setting `settings` saves the profile; while loading, that would write the fields not read yet
+    /// (selection, workspaces, watched accounts…) back as empty.
+    private var loadingProfile = false
+
     private func loadProfile() {
         guard let data = try? Data(contentsOf: paths.profile) else { return }
+        loadingProfile = true
+        defer { loadingProfile = false }
         do {
             let profile = try JSONDecoder().decode(Profile.self, from: data)
             accounts = profile.accounts
@@ -1764,6 +1770,7 @@ final class AppModel: ObservableObject {
     }
 
     func saveProfile() {
+        guard !loadingProfile else { return }
         var profile = Profile()
         profile.accounts = accounts
         profile.settings = settings
