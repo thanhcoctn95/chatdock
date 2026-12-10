@@ -761,7 +761,13 @@ final class AppModel: ObservableObject {
 
     func reload(_ id: UUID) {
         guard let session = sessions[id] else { return wake(id) }
-        if unresponsive.contains(id) { session.forceReload() } else { session.reload() }
+        if unresponsive.contains(id) {
+            session.forceReload()
+        } else if session.stuckReloads > 0 {
+            session.forceReload(reason: "stuck")
+        } else {
+            session.reload()
+        }
     }
 
     func setUnresponsive(_ id: UUID, _ value: Bool) {

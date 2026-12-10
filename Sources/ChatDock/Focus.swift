@@ -237,6 +237,10 @@ enum ConnectionWatch {
     /// watched until a socket shows up again, instead of being reloaded after every launch.
     static let forgetAfterStuckReloads = 3
 
+    /// Only the first stuck reload reuses the page's process: after the Mac sleeps, a process can
+    /// come back unable to load the page however often it reloads, while a fresh one works.
+    static func restartsProcess(attempt: Int) -> Bool { attempt >= 2 }
+
     /// Waits 90 s, then twice as long after each reload in a row (at most 10 minutes).
     static func stuck(finishedAt: Date?, lastReload: Date, hadSocket: Bool, attempts: Int, now: Date) -> Bool {
         guard let finishedAt, !hadSocket else { return false }

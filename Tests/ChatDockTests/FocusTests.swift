@@ -199,6 +199,12 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(ConnectionWatch.mayReload(lastReload: now.addingTimeInterval(-130), now: now, cooldown: ConnectionWatch.failedRetry))
     }
 
+    func testOnlyFirstStuckReloadKeepsTheProcess() {
+        XCTAssertFalse(ConnectionWatch.restartsProcess(attempt: 1))
+        XCTAssertTrue(ConnectionWatch.restartsProcess(attempt: 2))
+        XCTAssertTrue(ConnectionWatch.restartsProcess(attempt: ConnectionWatch.forgetAfterStuckReloads))
+    }
+
     func testStuckPageIsReloadedWithBackoff() {
         let now = Date()
         func stuck(loadedAgo: TimeInterval, reloadedAgo: TimeInterval? = nil, socket: Bool = false, attempts: Int = 0) -> Bool {

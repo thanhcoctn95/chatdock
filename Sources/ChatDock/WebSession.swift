@@ -52,7 +52,8 @@ final class WebSession: NSObject {
     private static let maxScriptErrors = 10
     /// Since when WebKit has reported the page's process as not answering.
     private(set) var unresponsiveSince: Date?
-    private var endedHungProcess = false
+    /// ChatDock ended the page's process itself, so its termination is not a crash.
+    private var endedProcess = false
 
     /// The WebContent process drawing this page (WebKit SPI); 0 when unknown.
     var processID: pid_t {
@@ -258,16 +259,19 @@ final class WebSession: NSObject {
     }
     func reload() { webView.reload() }
 
-    /// A hung page never handles a reload request, so its process is ended instead; WebKit then
-    /// reports it terminated and `webViewWebContentProcessDidTerminate` loads the page again.
-    func forceReload() {
+    /// A hung page never handles a reload request, and a process that went through sleep can keep
+    /// failing every reload, so the process is ended instead; WebKit then reports it terminated
+    /// and `webViewWebContentProcessDidTerminate` loads the page again in a fresh one.
+    func forceReload(reason: String = "hang") {
+        if !restartProcess(reason: reason) { webView.reload() }
+    }
+
+    private func restartProcess(reason: String) -> Bool {
         let pid = processID
-        guard unresponsiveSince != nil, pid > 0, Darwin.kill(pid, SIGKILL) == 0 else {
-            webView.reload()
-            return
-        }
-        endedHungProcess = true
-        model?.log.write("webcontent.killed", ["account": accountID.uuidString])
+        guard pid > 0, Darwin.kill(pid, SIGKILL) == 0 else { return false }
+        endedProcess = true
+        model?.log.write("webcontent.killed", ["account": accountID.uuidString, "reason": reason])
+        return true
     }
 
     private func endUnresponsive(_ outcome: String) {
@@ -288,6 +292,7 @@ final class WebSession: NSObject {
         if stuck { stuckReloads += 1 }
         resetRealtime()
         guard let url = webView.url, Self.isWebScheme(url) else { return load(fallback) }
+        if stuck, ConnectionWatch.restartsProcess(attempt: stuckReloads), restartProcess(reason: "stuck") { return }
         if fromOrigin { webView.reloadFromOrigin() } else { webView.reload() }
     }
 
@@ -605,8 +610,8 @@ extension WebSession: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         endUnresponsive("đã tải lại")
         model?.log.write("webcontent.terminated", ["account": accountID.uuidString])
-        // Ending a hung page is already recorded as webHang, not as a crash.
-        if endedHungProcess { endedHungProcess = false } else {
+        // Ending a hung page is already recorded as webHang, and a stuck one as a reload.
+        if endedProcess { endedProcess = false } else {
             model?.performance.record(PerfEvent(kind: .webCrash, account: accountID))
         }
         webView.reload()
