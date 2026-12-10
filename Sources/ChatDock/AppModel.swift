@@ -25,6 +25,7 @@ final class AppModel: ObservableObject {
             if settings.focusSchedules != oldValue.focusSchedules { refreshFocus() }
             if settings.doNotDisturb != oldValue.doNotDisturb || settings.doNotDisturbUntil != oldValue.doNotDisturbUntil {
                 log.write("doNotDisturb", ["on": settings.doNotDisturb, "timed": settings.doNotDisturbUntil != nil])
+                if !isQuiet { summarizeAllHeld() }
             }
             applyDockBadge()
             if settings.inboxKeepDays != oldValue.inboxKeepDays { inbox.prune(keepDays: settings.inboxKeepDays); refreshInbox() }
@@ -63,6 +64,7 @@ final class AppModel: ObservableObject {
             guard panel != oldValue else { return }
             if panel != .web { findVisible = false; findMatched = nil }
             updateActivity()
+            if panel == .web { markSelectedRead() }
         }
     }
     @Published private(set) var unread: [UUID: Int] = [:]
@@ -73,10 +75,15 @@ final class AppModel: ObservableObject {
     private var pageUnread: [UUID: Int] = [:]
     /// Pages that have shown an unread count this session, so their own count is trusted.
     private var pageShowsCount: Set<UUID> = []
-    private var inboxUnreadByAccount: [UUID: Int] = [:]
+    @Published private(set) var inboxUnreadByAccount: [UUID: Int] = [:]
     /// Highest recent unread count per page, so a count that dips and comes back is not news.
     private var unreadPeak: [UUID: (count: Int, at: Date)] = [:]
     private var lastPageNotification: [UUID: Date] = [:]
+    /// From a new document until its first count: what the page showed before (nil when unknown).
+    private var loadBaselines: [UUID: (since: Date, before: Int?)] = [:]
+    /// A notification for a rising count waiting to see whether the page notifies by itself; later
+    /// rises join it, counted from `reference`.
+    private var pendingRise: [UUID: (reference: Int, token: UUID)] = [:]
     @Published private(set) var awake: Set<UUID> = []
     @Published private(set) var loading: Set<UUID> = []
     @Published private(set) var inboxUnread = 0
@@ -308,6 +315,11 @@ final class AppModel: ObservableObject {
 
     var selectedAccount: Account? { selectedID.flatMap(account) }
     var selectedSession: WebSession? { selectedID.flatMap { sessions[$0] } }
+    /// The inbox button's count, leaving out accounts a focus schedule hides.
+    var inboxBadge: Int {
+        inboxUnreadByAccount.reduce(0) { $0 + (focusHidden.contains($1.key) ? 0 : $1.value) }
+    }
+
     var totalUnread: Int {
         accounts.filter { $0.showBadge && !focusHidden.contains($0.id) }.reduce(0) { $0 + (unread[$1.id] ?? 0) }
     }
@@ -720,7 +732,7 @@ final class AppModel: ObservableObject {
         let interval = Double(max(settings.checkIntervalMinutes, 5)) * 60
         guard let id = SleepCheck.next(asleep: asleep, interval: interval, now: Date()) else { return }
         lastCheckStarted = Date()
-        checking = SleepCheckRun(id: id, previousUnread: unread[id] ?? 0)
+        checking = SleepCheckRun(id: id, previousUnread: pageUnread[id] ?? 0)
         log.write("account.check", ["account": id.uuidString])
         wake(id)
         DispatchQueue.main.asyncAfter(deadline: .now() + SleepCheck.duration) { [weak self] in
@@ -732,7 +744,8 @@ final class AppModel: ObservableObject {
         guard let run = checking, run.id == id else { return }
         checking = nil
         guard let session = sessions[id], let account = account(id) else { return }
-        let count = unread[id] ?? 0
+        // The page's own count: one taken from the inbox would announce notifications already there.
+        let count = pageUnread[id] ?? 0
         log.write("account.check.done", ["account": id.uuidString, "count": count])
         if count > run.previousUnread, !run.pageNotified {
             let added = count - run.previousUnread
@@ -763,7 +776,7 @@ final class AppModel: ObservableObject {
         guard let session = sessions[id] else { return wake(id) }
         if unresponsive.contains(id) {
             session.forceReload()
-        } else if session.stuckReloads > 0 {
+        } else if session.stuckReloads > 0, !session.hadSocket {
             session.forceReload(reason: "stuck")
         } else {
             session.reload()
@@ -1085,26 +1098,49 @@ final class AppModel: ObservableObject {
         let now = Date()
         let peak = unreadPeak[id].flatMap { now.timeIntervalSince($0.at) < UnreadRise.flickerWindow ? $0.count : nil } ?? 0
         if count >= peak { unreadPeak[id] = (count, now) }
-        let reference = max(previous, peak)
+        var reference = max(previous, peak)
+        // A page shows 0 until its list is drawn, which can take longer than `settleAfterLoad`: its
+        // first count is measured against the one before the load, or taken as is when unknown.
+        if let baseline = loadBaselines[id] {
+            if now.timeIntervalSince(baseline.since) >= UnreadRise.firstCountWindow {
+                loadBaselines[id] = nil
+            } else {
+                guard count > 0 else { return }
+                loadBaselines[id] = nil
+                guard let before = baseline.before else { return }
+                reference = max(reference, before)
+            }
+        }
         guard count > reference, checking?.id != id, !isViewing(id),
               // The first counts after a load are what was already unread, not new messages.
               let loaded = sessions[id]?.finishedAt, now.timeIntervalSince(loaded) >= UnreadRise.settleAfterLoad
         else { return }
-        let added = count - reference
+        let token = UUID()
+        let base = pendingRise[id]?.reference ?? reference
+        pendingRise[id] = (base, token)
         DispatchQueue.main.asyncAfter(deadline: .now() + UnreadRise.pageNotificationWait) { [weak self] in
-            guard let self, let account = self.account(id), (self.pageUnread[id] ?? 0) >= count, !self.isViewing(id),
+            guard let self, self.pendingRise[id]?.token == token else { return }
+            self.pendingRise[id] = nil
+            let current = self.pageUnread[id] ?? 0
+            guard let account = self.account(id), current > base, !self.isViewing(id),
                   (self.lastPageNotification[id] ?? .distantPast) < now.addingTimeInterval(-UnreadRise.pageNotificationWait)
             else { return }
+            let added = current - base
             self.log.write("notification.fromCount", ["account": id.uuidString, "added": added])
             self.deliverNotification(account, notificationID: "", title: account.name, body: "\(added) tin nhắn mới",
                                      picture: nil, viewing: false, silent: false)
         }
     }
 
+    /// A new document starts its unread count over; see `noticeUnreadRise`.
+    func pageCommitted(_ id: UUID) {
+        loadBaselines[id] = (Date(), pageUnread[id])
+    }
+
     /// A custom service's page may show no unread count ChatDock can read (Tammi keeps its title
     /// as is); until it does, its unread notifications in the inbox stand in for one.
     private func countsFromInbox(_ id: UUID) -> Bool {
-        sessions[id] != nil && !pageShowsCount.contains(id) && account(id)?.service.isCustom == true
+        !pageShowsCount.contains(id) && account(id)?.service.isCustom == true
     }
 
     private func applyUnread(_ id: UUID) {
@@ -1116,11 +1152,14 @@ final class AppModel: ObservableObject {
         applyDockBadge()
     }
 
+    /// What the page showed is dropped; a count kept in the inbox stays until read there.
     private func clearUnread(_ id: UUID) {
         unread[id] = nil
         pageUnread[id] = nil
         unreadPeak[id] = nil
+        loadBaselines[id] = nil
         unreadDot.remove(id)
+        if countsFromInbox(id) { applyUnread(id) }
     }
 
     private func applyDockBadge() {
@@ -1209,11 +1248,11 @@ final class AppModel: ObservableObject {
     }
 
     func refreshInbox() {
-        inboxUnread = inbox.unreadCount()
         let byAccount = inbox.unreadCounts()
+        inboxUnread = byAccount.values.reduce(0, +)
         if byAccount != inboxUnreadByAccount {
             inboxUnreadByAccount = byAccount
-            for id in sessions.keys where countsFromInbox(id) { applyUnread(id) }
+            for account in accounts where countsFromInbox(account.id) { applyUnread(account.id) }
         }
         inboxRevision += 1
         remoteControl.inboxChanged()
@@ -1238,6 +1277,7 @@ final class AppModel: ObservableObject {
         if now != quietNow {
             quietNow = now
             log.write("quietHours", ["active": now])
+            if !isQuiet { summarizeAllHeld() }
         }
         if settings.doNotDisturb, let until = settings.doNotDisturbUntil, until <= Date() {
             settings.doNotDisturb = false
@@ -1293,15 +1333,21 @@ final class AppModel: ObservableObject {
     }
 
     /// One notification per account for what arrived while a focus schedule hid it.
+    /// Waits while Do Not Disturb or quiet hours are on; `summarizeAllHeld` runs when they end.
     private func summarizeHeld(_ id: UUID) {
+        guard !isQuiet, !focusHidden.contains(id) else { return }
         guard let count = heldDuringFocus.removeValue(forKey: id), count > 0, let account = account(id),
-              settings.notificationsEnabled, !isQuiet, account.notificationsEnabled
+              settings.notificationsEnabled, account.notificationsEnabled
         else { return }
         log.write("focus.summary", ["account": id.uuidString, "count": count])
         notifier.post(
             account: account, notificationID: "focus-\(UUID().uuidString)", entryID: 0,
             title: account.name, body: "\(count) thông báo trong giờ tập trung", sound: false
         )
+    }
+
+    private func summarizeAllHeld() {
+        for id in heldDuringFocus.keys { summarizeHeld(id) }
     }
 
     // MARK: Connection watch
@@ -1331,7 +1377,7 @@ final class AppModel: ObservableObject {
         var delay = 0.0
         var count = 0
         for account in accounts {
-            guard let session = sessions[account.id], !session.isBusy else { continue }
+            guard let session = sessions[account.id], Self.mayAutoReload(session) else { continue }
             let failed = session.loadFailedAt != nil
             guard failed || (outage >= ConnectionWatch.longOutage && !isViewing(account.id)) else { continue }
             count += 1
@@ -1344,6 +1390,12 @@ final class AppModel: ObservableObject {
         if count > 0 { log.write("network.reconnect", ["accounts": count, "seconds": Int(outage)]) }
     }
 
+    /// A call, a download, an AI assistant at work or a popup (a sign-in window shares the page's
+    /// process) would be cut off by a reload.
+    private static func mayAutoReload(_ session: WebSession) -> Bool {
+        !session.isBusy && !session.isControlled && !session.hasPopups
+    }
+
     private func autoReload(_ id: UUID, reason: String) {
         guard let session = sessions[id], let account = account(id) else { return }
         let stuck = reason == "stuck"
@@ -1351,7 +1403,7 @@ final class AppModel: ObservableObject {
         if stuck { fields["attempt"] = session.stuckReloads + 1 }
         log.write("page.autoReload", fields)
         performance.record(PerfEvent(kind: .reload, account: id, name: reason))
-        session.autoReload(fallback: account.startURL, stuck: stuck, fromOrigin: reason == "cache")
+        session.autoReload(fallback: account.startURL, stuck: stuck, retry: reason == "retry", fromOrigin: reason == "cache")
     }
 
     private var cacheRepairs: [UUID: Date] = [:]
@@ -1364,6 +1416,8 @@ final class AppModel: ObservableObject {
         cacheRepairs[id] = now
         Task {
             await clearCache(id)
+            // The cleared cache still fixes the next load if this one has to wait.
+            guard let session = sessions[id], Self.mayAutoReload(session) else { return }
             autoReload(id, reason: "cache")
         }
     }
@@ -1383,7 +1437,7 @@ final class AppModel: ObservableObject {
     private func watchConnections() {
         guard settings.autoReconnect, networkOnline else { return }
         let now = Date()
-        for (id, session) in sessions where !session.isBusy && !proxyDown.contains(id) {
+        for (id, session) in sessions where Self.mayAutoReload(session) && !proxyDown.contains(id) {
             if let failedAt = session.loadFailedAt {
                 if now.timeIntervalSince(failedAt) >= ConnectionWatch.failedRetry,
                    ConnectionWatch.mayReload(lastReload: session.lastAutoReload, now: now, cooldown: ConnectionWatch.failedRetry) {
@@ -1393,9 +1447,10 @@ final class AppModel: ObservableObject {
             }
             // A page being looked at is left alone: it may be a sign-in form someone is filling in.
             if realtimeAccounts.contains(id), !isViewing(id),
-               ConnectionWatch.stuck(finishedAt: session.finishedAt, lastReload: session.lastAutoReload,
+               ConnectionWatch.stuck(finishedAt: session.finishedAt ?? session.committedAt, lastReload: session.lastAutoReload,
                                      hadSocket: session.hadSocket, attempts: session.stuckReloads, now: now) {
                 if session.stuckReloads >= ConnectionWatch.forgetAfterStuckReloads {
+                    session.forgetStuck()
                     realtimeAccounts.remove(id)
                     saveProfile()
                     log.write("realtime.forget", ["account": id.uuidString])
@@ -1439,7 +1494,9 @@ final class AppModel: ObservableObject {
             if reachable {
                 guard proxyDown.remove(id) != nil else { continue }
                 log.write("proxy.up", ["account": id.uuidString])
-                if settings.autoReconnect { autoReload(id, reason: "proxy") }
+                if settings.autoReconnect, let session = sessions[id], Self.mayAutoReload(session) {
+                    autoReload(id, reason: "proxy")
+                }
             } else if sessions[id] != nil, proxyDown.insert(id).inserted {
                 log.write("proxy.down", ["account": id.uuidString])
             }

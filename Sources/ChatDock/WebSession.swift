@@ -41,8 +41,14 @@ final class WebSession: NSObject {
     private(set) var socketsClosedSince: Date?
     /// When the current document finished loading.
     private(set) var finishedAt: Date?
+    /// When the current document replaced the previous one, finished loading or not.
+    private(set) var committedAt: Date?
     /// Reloads in a row because the page never came to life; reset once a WebSocket opens.
     private(set) var stuckReloads = 0
+    /// Retries in a row of a page whose load failed; reset once a load finishes.
+    private var failedRetries = 0
+    /// The last navigation ChatDock or the user started, as opposed to one the page started.
+    private var ownNavigation: WKNavigation?
     private var keepsRenderingWhenCovered = false
     /// When the main frame started loading, to time the load.
     private var navigationStartedAt: Date?
@@ -250,20 +256,20 @@ final class WebSession: NSObject {
         webView.evaluateJavaScript("window.__chatdock && window.__chatdock.click(\(literal))")
     }
 
-    func load(_ url: URL) { webView.load(URLRequest(url: url)) }
+    func load(_ url: URL) { ownNavigation = webView.load(URLRequest(url: url)) }
 
     /// Leaving the page runs its unload handlers, which is how a site learns the tab closed.
     func unloadForQuit() {
         for popup in popups { popup.close() }
         webView.load(URLRequest(url: URL(string: "about:blank")!))
     }
-    func reload() { webView.reload() }
+    func reload() { ownNavigation = webView.reload() }
 
     /// A hung page never handles a reload request, and a process that went through sleep can keep
     /// failing every reload, so the process is ended instead; WebKit then reports it terminated
     /// and `webViewWebContentProcessDidTerminate` loads the page again in a fresh one.
     func forceReload(reason: String = "hang") {
-        if !restartProcess(reason: reason) { webView.reload() }
+        if !restartProcess(reason: reason) { reload() }
     }
 
     private func restartProcess(reason: String) -> Bool {
@@ -287,14 +293,23 @@ final class WebSession: NSObject {
     /// Reload started by ChatDock rather than the user: reloads the page, or loads `fallback`
     /// when nothing usable was ever shown (the very first load failed).
     /// `fromOrigin` skips the cache for the page itself.
-    func autoReload(fallback: URL, stuck: Bool = false, fromOrigin: Bool = false) {
+    /// `retry`: the page's last load failed. A popup shares the page's process, so a page with one
+    /// open is only reloaded.
+    func autoReload(fallback: URL, stuck: Bool = false, retry: Bool = false, fromOrigin: Bool = false) {
         lastAutoReload = Date()
         if stuck { stuckReloads += 1 }
+        if retry { failedRetries += 1 }
         resetRealtime()
         guard let url = webView.url, Self.isWebScheme(url) else { return load(fallback) }
-        if stuck, ConnectionWatch.restartsProcess(attempt: stuckReloads), restartProcess(reason: "stuck") { return }
-        if fromOrigin { webView.reloadFromOrigin() } else { webView.reload() }
+        let attempt = stuck ? stuckReloads : retry ? failedRetries : 0
+        if ConnectionWatch.restartsProcess(attempt: attempt), !hasPopups,
+           restartProcess(reason: stuck ? "stuck" : "retry") { return }
+        ownNavigation = fromOrigin ? webView.reloadFromOrigin() : webView.reload()
     }
+
+    /// The page stopped being watched for staying without a socket, so a reload by hand no longer
+    /// needs a fresh process.
+    func forgetStuck() { stuckReloads = 0 }
 
     private func resetRealtime() {
         openSockets = 0
@@ -567,6 +582,8 @@ extension WebSession: WKNavigationDelegate {
         activeState = nil
         scriptErrors = 0
         finishedAt = nil
+        committedAt = Date()
+        model?.pageCommitted(accountID)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -576,6 +593,7 @@ extension WebSession: WKNavigationDelegate {
             model?.performance.pageLoaded(accountID, seconds: Date().timeIntervalSince(started))
         }
         loadFailedAt = nil
+        failedRetries = 0
         finishedAt = Date()
         activeState = nil
         model?.refreshActivity(of: self)
@@ -589,7 +607,9 @@ extension WebSession: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         model?.setLoading(accountID: accountID, false)
-        logFailure(error)
+        // A link or redirect the page started that never got through leaves the loaded page as it
+        // was; only a load ChatDock or the user asked for leaves nothing usable behind.
+        logFailure(error, pageStillShown: finishedAt != nil && navigation !== ownNavigation)
     }
 
     // WKNavigationDelegatePrivate: WebKit calls these when the page's process stops answering
@@ -614,14 +634,14 @@ extension WebSession: WKNavigationDelegate {
         if endedProcess { endedProcess = false } else {
             model?.performance.record(PerfEvent(kind: .webCrash, account: accountID))
         }
-        webView.reload()
+        reload()
     }
 
-    private func logFailure(_ error: Error) {
+    private func logFailure(_ error: Error, pageStillShown: Bool = false) {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
-        loadFailedAt = Date()
+        if !pageStillShown { loadFailedAt = Date() }
         navigationStartedAt = nil
         model?.performance.record(PerfEvent(
             kind: .pageError, account: accountID, name: "\(nsError.domain) \(nsError.code)", detail: nsError.localizedDescription

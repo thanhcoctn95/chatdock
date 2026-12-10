@@ -174,12 +174,6 @@ final class InboxStore {
         return result
     }
 
-    func unreadCount() -> Int {
-        var count = 0
-        run("SELECT COUNT(*) FROM entries WHERE is_read = 0") { count = Int(sqlite3_column_int64($0, 0)) }
-        return count
-    }
-
     /// Unread entries per account, for accounts that have any.
     func unreadCounts() -> [UUID: Int] {
         var counts: [UUID: Int] = [:]

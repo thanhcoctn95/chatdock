@@ -96,8 +96,11 @@ enum CacheRepair {
     /// A cut-off script fails to parse with whichever error matches where it was cut ("Unexpected
     /// end of script", "Multiline comment was not closed properly"…), so any parse error of a
     /// script from the service's own domains counts. `source` is "host/path" from the page shim.
+    /// JSON.parse and RegExp throw SyntaxError too, at run time, for bad data rather than a bad file.
     static func isBrokenScript(message: String, source: String, domains: [String]) -> Bool {
-        guard message.hasPrefix("SyntaxError"), let host = source.split(separator: "/").first else { return false }
+        guard message.hasPrefix("SyntaxError"), !message.contains("JSON Parse error"),
+              !message.contains("Invalid regular expression"),
+              let host = source.split(separator: "/").first else { return false }
         return WebSession.host(String(host).split(separator: ":").first.map(String.init) ?? "", belongsTo: domains)
     }
 
@@ -112,8 +115,11 @@ enum UnreadRise {
     static let pageNotificationWait: TimeInterval = 6
     /// Counts reported this soon after a load are messages that were already unread.
     static let settleAfterLoad: TimeInterval = 30
-    /// A count that drops and comes back within this time (a list being redrawn) is not new.
-    static let flickerWindow: TimeInterval = 120
+    /// A count that drops and comes back within this time (a list being redrawn) is not new. Kept
+    /// short: messages read on another device lower the count for good, and the next one is news.
+    static let flickerWindow: TimeInterval = 20
+    /// How long after a new document its first count is still what was unread before.
+    static let firstCountWindow: TimeInterval = 120
 }
 
 enum SleepCheck {
@@ -317,7 +323,8 @@ enum VersionHistory {
             "Trang trắng vì bộ nhớ đệm giữ một tệp script tải dở (từng gặp ở Discord) được tự sửa: xoá bộ nhớ đệm của tài khoản (không đăng xuất) và tải lại từ máy chủ, tối đa một lần mỗi 6 giờ.",
             "Trang bị treo (ví dụ Messenger khi mở video, do WebKit dựng khung xem video quá chậm) hiện thanh báo \"không phản hồi\" với nút Tải lại; Tải lại (⌘R) dừng hẳn trang treo rồi mở lại, và mỗi lần treo được ghi vào Cài đặt › Hiệu năng.",
             "Trang tuỳ chỉnh không tự hiện số tin chưa đọc (ví dụ Tammi) giờ có số trên thanh bên, Dock và thanh menu, đếm theo thông báo chưa đọc trong hộp thư; mở tài khoản hoặc đánh dấu đã đọc là hết.",
-            "Trang chỉ tăng số tin chưa đọc mà không gửi thông báo (Messenger, TikTok, Discord… khi chưa bật thông báo bên trong dịch vụ) giờ vẫn có thông báo \"N tin nhắn mới\" và vào hộp thư.",
+            "Trang chỉ tăng số tin chưa đọc mà không gửi thông báo (Messenger, TikTok, Discord… khi chưa bật thông báo bên trong dịch vụ) giờ vẫn có thông báo \"N tin nhắn mới\" và vào hộp thư; tin cũ hiện ra sau khi trang tải chậm không bị báo lại, nhiều tin liền nhau gộp thành một thông báo.",
+            "Trang tải hỏng (mất mạng, sau khi mở máy) được thử lại trong tiến trình mới từ lần thứ hai; tự tải lại không cắt ngang cuộc gọi, tệp đang tải, cửa sổ đăng nhập hay trình AI đang thao tác.",
             "Tin mới cho trình AI: chọn các hội thoại cần theo dõi, mọi trình AI lấy tin mới của chúng bằng công cụ get_new_messages hoặc đăng ký tài nguyên chatdock://messages/new để được báo khi có tin; Claude Code còn tự hiện tin trong phiên đang mở (Channels). Không đánh dấu đã đọc bên dịch vụ.",
         ]),
         VersionNote(version: "0.2.0", date: "07/12/2026", changes: [

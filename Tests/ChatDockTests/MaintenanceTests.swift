@@ -25,6 +25,11 @@ final class MaintenanceTests: XCTestCase {
             message: "SyntaxError: Unexpected end of script", source: "ads.example.com/x.js", domains: domains),
             "other sites' scripts are not ours to repair")
         XCTAssertFalse(CacheRepair.isBrokenScript(message: "SyntaxError: x", source: "", domains: domains))
+        XCTAssertFalse(CacheRepair.isBrokenScript(
+            message: "SyntaxError: JSON Parse error: Unexpected EOF", source: "discord.com/assets/web.js", domains: domains),
+            "bad data handed to JSON.parse is not a broken file")
+        XCTAssertFalse(CacheRepair.isBrokenScript(
+            message: "SyntaxError: Invalid regular expression: missing )", source: "discord.com/assets/web.js", domains: domains))
         let now = Date()
         XCTAssertTrue(CacheRepair.mayRepair(last: nil, now: now))
         XCTAssertFalse(CacheRepair.mayRepair(last: now.addingTimeInterval(-60), now: now))

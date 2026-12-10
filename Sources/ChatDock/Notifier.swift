@@ -43,8 +43,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             "notification": notificationID,
             "entry": NSNumber(value: entryID),
         ]
+        // Without an id from the page, each notification stands alone instead of replacing the last.
         let request = UNNotificationRequest(
-            identifier: Self.identifier(account.id, notificationID), content: content, trigger: nil
+            identifier: notificationID.isEmpty ? UUID().uuidString : Self.identifier(account.id, notificationID),
+            content: content, trigger: nil
         )
         center.add(request)
     }

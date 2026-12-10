@@ -50,7 +50,7 @@ struct SidebarView: View {
             let tools = Group {
                 SidebarToolButton(
                     symbol: "tray.full", help: model.withShortcut("Hộp thư thông báo", .inbox),
-                    active: model.panel == .inbox, badge: model.inboxUnread
+                    active: model.panel == .inbox, badge: model.inboxBadge
                 ) {
                     model.panel = model.panel == .inbox ? .web : .inbox
                 }
