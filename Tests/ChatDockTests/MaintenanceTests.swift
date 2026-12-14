@@ -13,6 +13,29 @@ final class MaintenanceTests: XCTestCase {
         XCTAssertEqual(CacheTrimmer.plan(cache: [a: 0, b: 900], order: [a, b], limit: 500), [b], "empty caches are skipped")
     }
 
+    func testMemoryGuardReloadsRunawayAndLongRunningPages() {
+        let now = Date()
+        let gb: UInt64 = 1 << 30
+        func action(_ footprint: UInt64, loadedHoursAgo: Double = 1, seenMinutesAgo: Double = 60,
+                    reloadedMinutesAgo: Double? = nil) -> MemoryGuard.Action {
+            MemoryGuard.action(
+                footprint: footprint, loadedAt: now.addingTimeInterval(-loadedHoursAgo * 3600),
+                lastSeen: now.addingTimeInterval(-seenMinutesAgo * 60),
+                lastReload: reloadedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) }, now: now
+            )
+        }
+        XCTAssertEqual(action(1 * gb), .none)
+        XCTAssertEqual(action(3 * gb), .limit, "runaway page, however recently loaded")
+        XCTAssertEqual(action(18 * gb, seenMinutesAgo: 0), .limit, "being seen is checked by the caller")
+        XCTAssertEqual(action(3 * gb, reloadedMinutesAgo: 10), .none, "a page that grows straight back waits")
+        XCTAssertEqual(action(3 * gb, reloadedMinutesAgo: 31), .limit)
+        XCTAssertEqual(action(2 * gb, loadedHoursAgo: 13), .refresh)
+        XCTAssertEqual(action(2 * gb, loadedHoursAgo: 11), .none, "not running long enough")
+        XCTAssertEqual(action(1 * gb, loadedHoursAgo: 48), .none, "still small")
+        XCTAssertEqual(action(2 * gb, loadedHoursAgo: 13, seenMinutesAgo: 5), .none, "looked at a moment ago")
+        XCTAssertEqual(MemoryGuard.action(footprint: 2 * gb, loadedAt: nil, lastSeen: .distantPast, lastReload: nil, now: now), .none)
+    }
+
     func testCacheRepairSpotsCutOffScriptsOncePerCooldown() {
         let domains = ["discord.com", "127.0.0.1"]
         XCTAssertTrue(CacheRepair.isBrokenScript(

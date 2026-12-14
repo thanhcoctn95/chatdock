@@ -221,6 +221,9 @@ enum ConnectionWatch {
     static let reloadCooldown: TimeInterval = 600
     /// After an outage at least this long every background page is reloaded, not only failed ones.
     static let longOutage: TimeInterval = 60
+    /// Gap between the pages reloaded when the network comes back: reloading a dozen pages at
+    /// once right after the Mac wakes kept ChatDock frozen for up to a minute.
+    static let reconnectSpacing: TimeInterval = 4
     /// A page whose load failed is retried this often while the network is up.
     static let failedRetry: TimeInterval = 120
 

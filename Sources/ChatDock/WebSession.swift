@@ -293,17 +293,18 @@ final class WebSession: NSObject {
     /// Reload started by ChatDock rather than the user: reloads the page, or loads `fallback`
     /// when nothing usable was ever shown (the very first load failed).
     /// `fromOrigin` skips the cache for the page itself.
-    /// `retry`: the page's last load failed. A popup shares the page's process, so a page with one
-    /// open is only reloaded.
-    func autoReload(fallback: URL, stuck: Bool = false, retry: Bool = false, fromOrigin: Bool = false) {
+    /// `retry`: the page's last load failed. `freshProcess`: only a new process gives all of its
+    /// memory back. A popup shares the page's process, so a page with one open is only reloaded.
+    func autoReload(fallback: URL, reason: String, stuck: Bool = false, retry: Bool = false,
+                    fromOrigin: Bool = false, freshProcess: Bool = false) {
         lastAutoReload = Date()
         if stuck { stuckReloads += 1 }
         if retry { failedRetries += 1 }
         resetRealtime()
         guard let url = webView.url, Self.isWebScheme(url) else { return load(fallback) }
         let attempt = stuck ? stuckReloads : retry ? failedRetries : 0
-        if ConnectionWatch.restartsProcess(attempt: attempt), !hasPopups,
-           restartProcess(reason: stuck ? "stuck" : "retry") { return }
+        if freshProcess || ConnectionWatch.restartsProcess(attempt: attempt), !hasPopups,
+           restartProcess(reason: reason) { return }
         ownNavigation = fromOrigin ? webView.reloadFromOrigin() : webView.reload()
     }
 

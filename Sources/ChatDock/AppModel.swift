@@ -206,6 +206,7 @@ final class AppModel: ObservableObject {
                 self?.autoLockIfIdle()
                 self?.watchConnections()
                 self?.checkProxiesIfDue()
+                self?.guardMemory()
             }
         }
         performance.start { [weak self] in
@@ -1376,16 +1377,17 @@ final class AppModel: ObservableObject {
         guard networkOnline else { return }
         var delay = 0.0
         var count = 0
-        for account in accounts {
-            guard let session = sessions[account.id], Self.mayAutoReload(session) else { continue }
+        // Failed pages first. A page whose WebSocket is open again got through the outage by itself.
+        let ordered = accounts.compactMap { account in sessions[account.id].map { (account.id, $0) } }
+            .sorted { ($0.1.loadFailedAt != nil) && ($1.1.loadFailedAt == nil) }
+        for (id, session) in ordered where Self.mayAutoReload(session) {
             let failed = session.loadFailedAt != nil
-            guard failed || (outage >= ConnectionWatch.longOutage && !isViewing(account.id)) else { continue }
+            guard failed || (outage >= ConnectionWatch.longOutage && !isViewing(id) && session.openSockets == 0) else { continue }
             count += 1
-            let id = account.id
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 self?.autoReload(id, reason: failed ? "network.failed" : "network.outage")
             }
-            delay += 1.5
+            delay += ConnectionWatch.reconnectSpacing
         }
         if count > 0 { log.write("network.reconnect", ["accounts": count, "seconds": Int(outage)]) }
     }
@@ -1403,7 +1405,30 @@ final class AppModel: ObservableObject {
         if stuck { fields["attempt"] = session.stuckReloads + 1 }
         log.write("page.autoReload", fields)
         performance.record(PerfEvent(kind: .reload, account: id, name: reason))
-        session.autoReload(fallback: account.startURL, stuck: stuck, retry: reason == "retry", fromOrigin: reason == "cache")
+        session.autoReload(fallback: account.startURL, reason: reason, stuck: stuck, retry: reason == "retry",
+                           fromOrigin: reason == "cache", freshProcess: reason == "memory" || reason == "refresh")
+    }
+
+    private var memoryReloads: [UUID: Date] = [:]
+
+    /// Every 30 s: reloads a page nobody is looking at that holds too much memory (`MemoryGuard`).
+    /// One refresh per round, so long-running pages are not all reloaded at once.
+    private func guardMemory() {
+        let now = Date()
+        let limits = MemoryGuard.Limits.current
+        var refreshed = false
+        for (id, session) in sessions where Self.mayAutoReload(session) && !isViewing(id) && checking?.id != id {
+            guard let usage = ProcessUsage.read(session.processID) else { continue }
+            let action = MemoryGuard.action(
+                footprint: usage.footprint, loadedAt: session.committedAt, lastSeen: session.lastActive,
+                lastReload: memoryReloads[id], now: now, limits: limits
+            )
+            guard action == .limit || (action == .refresh && !refreshed && networkOnline) else { continue }
+            if action == .refresh { refreshed = true }
+            memoryReloads[id] = now
+            log.write("memory.reload", ["account": id.uuidString, "mb": Int(usage.footprint >> 20)])
+            autoReload(id, reason: action == .limit ? "memory" : "refresh")
+        }
     }
 
     private var cacheRepairs: [UUID: Date] = [:]

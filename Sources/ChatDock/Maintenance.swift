@@ -109,6 +109,53 @@ enum CacheRepair {
     }
 }
 
+/// Chat pages left open for days only grow (WhatsApp from 1.3 to 2.2 GB in four days, Meta Business
+/// Suite once to 18 GB in half an hour), so a page nobody is looking at is reloaded in a fresh
+/// process when it holds too much. A reload keeps the sign-in.
+enum MemoryGuard {
+    enum Action: Equatable { case none, limit, refresh }
+
+    struct Limits {
+        /// Past this a page is running away and is reloaded as soon as nobody looks at it.
+        var limit: UInt64 = 3 << 30
+        /// A page loaded this long ago that has grown past `refreshSize` is refreshed.
+        var refreshAge: TimeInterval = 12 * 3600
+        var refreshSize: UInt64 = 1536 << 20
+        /// How long the page must have gone unseen before a refresh, so nobody is reading or typing.
+        var refreshIdle: TimeInterval = 30 * 60
+        /// At most one memory reload per page in this time, in case a page grows straight back.
+        var cooldown: TimeInterval = 30 * 60
+
+        /// `-debugMemoryLimitMB`, `-debugRefreshSizeMB` and `-debugRefreshAgeSeconds` shrink the
+        /// limits to try them on a throwaway profile.
+        static var current: Limits {
+            var limits = Limits()
+            let defaults = UserDefaults.standard
+            if defaults.integer(forKey: "debugMemoryLimitMB") > 0 {
+                limits.limit = UInt64(defaults.integer(forKey: "debugMemoryLimitMB")) << 20
+            }
+            if defaults.integer(forKey: "debugRefreshSizeMB") > 0 {
+                limits.refreshSize = UInt64(defaults.integer(forKey: "debugRefreshSizeMB")) << 20
+            }
+            if defaults.double(forKey: "debugRefreshAgeSeconds") > 0 {
+                limits.refreshAge = defaults.double(forKey: "debugRefreshAgeSeconds")
+                limits.refreshIdle = min(limits.refreshIdle, limits.refreshAge)
+                limits.cooldown = min(limits.cooldown, limits.refreshAge)
+            }
+            return limits
+        }
+    }
+
+    static func action(footprint: UInt64, loadedAt: Date?, lastSeen: Date, lastReload: Date?, now: Date,
+                       limits: Limits = Limits()) -> Action {
+        if let lastReload, now.timeIntervalSince(lastReload) < limits.cooldown { return .none }
+        if footprint >= limits.limit { return .limit }
+        guard let loadedAt, now.timeIntervalSince(loadedAt) >= limits.refreshAge, footprint >= limits.refreshSize,
+              now.timeIntervalSince(lastSeen) >= limits.refreshIdle else { return .none }
+        return .refresh
+    }
+}
+
 /// When a rising unread count stands in for a notification the page did not send.
 enum UnreadRise {
     /// A page's own notification usually comes with the new count; wait this long for it.
@@ -324,6 +371,7 @@ enum VersionHistory {
             "Trang bị treo (ví dụ Messenger khi mở video, do WebKit dựng khung xem video quá chậm) hiện thanh báo \"không phản hồi\" với nút Tải lại; Tải lại (⌘R) dừng hẳn trang treo rồi mở lại, và mỗi lần treo được ghi vào Cài đặt › Hiệu năng.",
             "Trang tuỳ chỉnh không tự hiện số tin chưa đọc (ví dụ Tammi) giờ có số trên thanh bên, Dock và thanh menu, đếm theo thông báo chưa đọc trong hộp thư; mở tài khoản hoặc đánh dấu đã đọc là hết.",
             "Trang chỉ tăng số tin chưa đọc mà không gửi thông báo (Messenger, TikTok, Discord… khi chưa bật thông báo bên trong dịch vụ) giờ vẫn có thông báo \"N tin nhắn mới\" và vào hộp thư; tin cũ hiện ra sau khi trang tải chậm không bị báo lại, nhiều tin liền nhau gộp thành một thông báo.",
+            "Giữ RAM gọn: trang không ai xem mà dùng quá 3 GB được mở lại trong tiến trình mới (không đăng xuất); trang chạy liền 12 giờ và đã quá 1,5 GB được làm mới khi 30 phút không ai xem, mỗi lần một trang. Khi có mạng lại, các trang được tải lại cách nhau 4 giây, trang lỗi trước, trang vẫn còn kết nối thì để yên.",
             "Trang tải hỏng (mất mạng, sau khi mở máy) được thử lại trong tiến trình mới từ lần thứ hai; tự tải lại không cắt ngang cuộc gọi, tệp đang tải, cửa sổ đăng nhập hay trình AI đang thao tác.",
             "Tin mới cho trình AI: chọn các hội thoại cần theo dõi, mọi trình AI lấy tin mới của chúng bằng công cụ get_new_messages hoặc đăng ký tài nguyên chatdock://messages/new để được báo khi có tin; Claude Code còn tự hiện tin trong phiên đang mở (Channels). Không đánh dấu đã đọc bên dịch vụ.",
         ]),

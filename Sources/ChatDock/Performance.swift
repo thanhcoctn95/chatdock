@@ -293,6 +293,8 @@ struct PerformanceReport {
         case "network.outage": "mạng có lại sau khi mất lâu"
         case "proxy": "proxy hoạt động lại"
         case "cache": "bộ nhớ đệm hỏng, đã xoá"
+        case "memory": "dùng quá nhiều RAM"
+        case "refresh": "làm mới trang chạy lâu, tốn RAM"
         default: reason
         }
     }
