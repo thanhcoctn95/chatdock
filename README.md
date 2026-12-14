@@ -59,6 +59,13 @@ Zalo, Messenger, Telegram, WhatsApp, Shopee, TikTok Shop, Gmail, Slack… mỗi 
 
 ## 🚀 Cài đặt & build
 
+### Tải app
+
+Tải bản mới nhất ở [**Releases**](https://github.com/thanhcoctn95/chatdock/releases/latest), giải nén và kéo **ChatDock.app** vào **Applications**.
+Lần mở đầu: bấm chuột phải → **Open** (app chưa notarize), hoặc chạy `xattr -dr com.apple.quarantine /Applications/ChatDock.app`.
+
+### Tự build
+
 Yêu cầu **macOS 14+** và **Xcode / Swift 5.9+**.
 
 ```sh
